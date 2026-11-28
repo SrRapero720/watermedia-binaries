@@ -33,12 +33,15 @@ Windows ROOT store when no `ca_file` is given; on Linux and macOS its OpenSSL re
 `RebuildFFmpeg.ps1` applies the checksum-pinned `ffmpeg-headers.patch` right after them; it binds sensitive HTTP
 headers to their original request origin across redirects and nested streams. Its checksum is required for
 candidates using this recipe.
-After it comes the checksum-pinned `ffmpeg-http-keepalive.patch` (five commits of `libavformat/http.c`). It backports
-FFmpeg's b66d2aca0f, which reuses a connection only for the host it is connected to and which 9.0.2 lacks (a reused
-connection could send credentials to another host). It also keeps a second connection for the other host of a
-redirect, so an HLS segment that its CDN redirects every time costs one handshake instead of two, and it resends a
-request once on a new connection when a kept one dies before any reply. Its checksum is required for candidates
-using this recipe too.
+After it comes the checksum-pinned `ffmpeg-http-keepalive.patch` (14 changes of `libavformat/http.c`, `http.h` and
+`doc/protocols.texi`, listed in its header). It backports FFmpeg's b66d2aca0f, which reuses a connection only for the
+host it is connected to and which 9.0.2 lacks (a reused connection could send credentials to another host). It also
+keeps a second connection for the other host of a redirect, so an HLS segment that its CDN redirects every time costs
+one handshake instead of two, and it resends a request once on a new connection when a kept one dies before any reply.
+A proxy connection is reused only for the same origin, a new request reuses a context only for the hosts of the
+previous one, every reply resets its leftover gzip input, ICY interval and Retry-After, and a reply without a status
+line or with an overflowing chunk size is refused. Kept connections are checked before reuse and closed once requests
+stop using them. Its checksum is required for candidates using this recipe too.
 Custom candidates may supply equivalent capabilities through different sources; the packer checks
 the declared provenance and artifact hashes, while native behavior must be verified on its target platform.
 `Authorization`, `Proxy-Authorization`, `Cookie`, `Cookie2` and `X-WaterMedia-Token` are retained only
@@ -102,7 +105,7 @@ both probes pass, and their records include the source archive, HTTP headers and
 The same suite verifies header and cookie isolation across redirects, ports and nested HLS/DASH reads,
 including same-origin positive cases and a return to the original origin after a foreign request.
 The build verifies the round-trip patch set in an isolated copy of only the touched source files.
-It reverses headers and TLS in that order, reapplies TLS and headers, then compares
+It reverses keep-alive, headers and TLS in that order, reapplies TLS, headers and keep-alive, then compares
 every file's SHA-256 with the compiled source. This validates overlapping patches without changing
 the build tree. Source checks complement the runtime probes; they do not claim that every vulnerability
 has a dedicated exploit regression test.
