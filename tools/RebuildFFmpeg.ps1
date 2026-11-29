@@ -62,7 +62,7 @@ foreach ($download in @(
     }
 }
 # SHORT SOURCE PATHS KEEP LEGACY C/C++ TOOLS BELOW WINDOWS MAX_PATH: MINGW'S ar READS SHADERC OBJECTS 206 CHARACTERS BELOW THE SOURCE,
-# SO THE PREFIX MUST STAY WITHIN 53 CHARACTERS. CI BUILDS FROM A subst DRIVE (W:\build\nr\1234567\ IS 20, THE WORKSPACE PATH IS 62)
+# SO THE PREFIX MUST STAY WITHIN 53 CHARACTERS. CI BUILDS FROM A COPY IN D:\w (D:\w\build\nr\1234567\ IS 22, THE WORKSPACE PATH IS 62)
 $source = Join-Path $work $revision.Substring(0, 7)
 if ($Platform.StartsWith('windows-') -and !$VerifyOnly -and [IO.Path]::GetFullPath($source).Length + 1 + 206 -gt 259) { throw "Native source path is too long for MinGW below MAX_PATH: $source" }
 $sourceMarker = Join-Path $source '.source-sha256'

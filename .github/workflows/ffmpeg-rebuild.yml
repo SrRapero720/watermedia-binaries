@@ -26,6 +26,9 @@ jobs:
         platform: ${{ fromJSON(inputs.platform == 'all' && '["linux-x86_64","linux-arm64","windows-x86_64","macosx-x86_64","macosx-arm64"]' || format('["{0}"]', inputs.platform)) }}
     runs-on: ${{ matrix.platform == 'linux-x86_64' && 'ubuntu-22.04' || matrix.platform == 'linux-arm64' && 'ubuntu-22.04-arm' || matrix.platform == 'windows-x86_64' && 'windows-2022' || matrix.platform == 'macosx-x86_64' && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 360
+    env:
+      # WHERE THE REBUILD RUNS: WINDOWS USES A SHORT REAL COPY OF THE CHECKOUT (SEE THE REBUILD STEP)
+      NATIVE_ROOT: ${{ matrix.platform == 'windows-x86_64' && 'D:/w' || '.' }}
     steps:
       - name: Checkout native packaging sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -71,22 +74,23 @@ jobs:
         shell: pwsh
         run: ./tools/SetupLinuxNative.ps1
 
-      # THE WORKSPACE PATH (D:\a\watermedia-binaries\watermedia-binaries\) PUTS SHADERC'S DEEPEST OBJECTS PAST MAX_PATH, A subst DRIVE DOES NOT
+      # THE WORKSPACE PATH (D:\a\watermedia-binaries\watermedia-binaries\) PUTS SHADERC'S DEEPEST OBJECTS PAST MAX_PATH. A subst DRIVE
+      # OR A JUNCTION IS NO WAY OUT: PYTHON RESOLVES THEM BACK TO THE WORKSPACE AND MESON MIXES BOTH ROOTS (harfbuzz, run 46219205569)
       - name: Rebuild and verify native classifier
         shell: pwsh
         run: |
           if ($IsWindows) {
-            subst W: $env:GITHUB_WORKSPACE
-            if ($LASTEXITCODE -ne 0) { throw 'Cannot map the workspace to a short drive' }
-            Set-Location W:\
+            robocopy $env:GITHUB_WORKSPACE ([IO.Path]::GetFullPath($env:NATIVE_ROOT)) /MIR /NFL /NDL /NJH /NJS /NP
+            if ($LASTEXITCODE -ge 8) { throw 'Cannot copy the workspace to a short directory' }
           }
+          Set-Location $env:NATIVE_ROOT
           ./tools/RebuildFFmpeg.ps1 -Platform '${{ matrix.platform }}'
 
       - name: Upload verified candidate
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: ffmpeg-${{ matrix.platform }}
-          path: build/rebuilt/${{ matrix.platform }}
+          path: ${{ env.NATIVE_ROOT }}/build/rebuilt/${{ matrix.platform }}
           if-no-files-found: error
           compression-level: 0
 
@@ -96,14 +100,14 @@ jobs:
         with:
           name: unverified-ffmpeg-${{ matrix.platform }}
           path: |
-            build/nr/*/ffmpeg/target/ffmpeg*${{ matrix.platform }}*.jar
-            build/nr/*/ffmpeg/cppbuild/${{ matrix.platform }}*/bin/ffmpeg*
-            build/nr/*/ffmpeg/cppbuild/${{ matrix.platform }}*/ffmpeg-*/ffbuild/config.log
-            build/nr/*/ffmpeg/cppbuild/${{ matrix.platform }}*/libxml2-*/config.log
-            build/nr/*/ffmpeg/cppbuild.sh
-            build/nr/*/pom.xml
-            build/nr/smoke-*/*.mpd
-            build/nr/smoke-*/*.m4s
+            ${{ env.NATIVE_ROOT }}/build/nr/*/ffmpeg/target/ffmpeg*${{ matrix.platform }}*.jar
+            ${{ env.NATIVE_ROOT }}/build/nr/*/ffmpeg/cppbuild/${{ matrix.platform }}*/bin/ffmpeg*
+            ${{ env.NATIVE_ROOT }}/build/nr/*/ffmpeg/cppbuild/${{ matrix.platform }}*/ffmpeg-*/ffbuild/config.log
+            ${{ env.NATIVE_ROOT }}/build/nr/*/ffmpeg/cppbuild/${{ matrix.platform }}*/libxml2-*/config.log
+            ${{ env.NATIVE_ROOT }}/build/nr/*/ffmpeg/cppbuild.sh
+            ${{ env.NATIVE_ROOT }}/build/nr/*/pom.xml
+            ${{ env.NATIVE_ROOT }}/build/nr/smoke-*/*.mpd
+            ${{ env.NATIVE_ROOT }}/build/nr/smoke-*/*.m4s
           if-no-files-found: ignore
           compression-level: 0
 
