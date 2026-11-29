@@ -1,9 +1,10 @@
 HTTP connection reuse for HLS redirects, with its security and reliability
-fixes, backported to FFmpeg 9.0.2. Apply after ffmpeg-tls.patch and
-ffmpeg-tls-winstore.patch.
+fixes, backported to FFmpeg 9.0.3. Apply last, after ffmpeg-headers.patch.
+
+FFmpeg 9.0.3 already has "avformat/http: reuse a connection only for the
+host it is connected to" as e7e9e6399c, so this patch does not carry it.
 
 Contents, in order:
-  - avformat/http: reuse a connection only for the host it is connected to
   - avformat/http: send a request again when its kept connection was closed
   - avformat/http: drop the compressed input left from an earlier reply
   - avformat/http: reset the ICY interval and Retry-After of every reply
@@ -19,7 +20,7 @@ Contents, in order:
   - avformat/http: check that a kept connection is still open
 
 diff --git a/doc/protocols.texi b/doc/protocols.texi
-index 368ae005f8..cef8f57aae 100644
+index db299f3b9f..84f4a844fb 100644
 --- a/doc/protocols.texi
 +++ b/doc/protocols.texi
 @@ -455,6 +455,9 @@ Set the Referer header. Include 'Referer: URL' header in HTTP request.
@@ -33,7 +34,7 @@ index 368ae005f8..cef8f57aae 100644
  Limit the size of requests made. This is useful for some pathological servers
  that throttle unbounded range requests, as well as when expecting to seek
 diff --git a/libavformat/http.c b/libavformat/http.c
-index 777225fab1..a75f9a1b25 100644
+index 65247fd425..8098deaa78 100644
 --- a/libavformat/http.c
 +++ b/libavformat/http.c
 @@ -72,6 +72,18 @@ typedef enum {
@@ -55,7 +56,7 @@ index 777225fab1..a75f9a1b25 100644
      unsigned char buffer[BUFFER_SIZE], *buf_ptr, *buf_end;
      int line_count;
      int http_code;
-@@ -239,6 +251,16 @@ void ff_http_init_auth_state(URLContext *dest, const URLContext *src)
+@@ -244,6 +256,16 @@ void ff_http_init_auth_state(URLContext *dest, const URLContext *src)
             sizeof(HTTPAuthState));
  }
  
@@ -72,7 +73,7 @@ index 777225fab1..a75f9a1b25 100644
  static int http_open_cnx_internal(URLContext *h, AVDictionary **options)
  {
      const char *path, *proxy_path, *lower_proto = "tcp", *local_path;
-@@ -247,7 +269,7 @@ static int http_open_cnx_internal(URLContext *h, AVDictionary **options)
+@@ -252,7 +274,7 @@ static int http_open_cnx_internal(URLContext *h, AVDictionary **options)
      char hostname[1024], hoststr[1024], proto[10], tmp_host[1024];
      char auth[1024], proxyauth[1024] = "";
      char path1[MAX_URL_SIZE], sanitized_path[MAX_URL_SIZE + 1];
@@ -81,11 +82,14 @@ index 777225fab1..a75f9a1b25 100644
      int port, use_proxy, err = 0;
      HTTPContext *s = h->priv_data;
  
-@@ -325,8 +347,41 @@ static int http_open_cnx_internal(URLContext *h, AVDictionary **options)
+@@ -337,11 +359,41 @@ static int http_open_cnx_internal(URLContext *h, AVDictionary **options)
                       hostname, sizeof(hostname), &port, NULL, 0, proxy_path);
      }
  
 -    ff_url_join(buf, sizeof(buf), lower_proto, NULL, hostname, port, NULL);
+-
+-    if (s->hd && strcmp(s->hd->filename, buf))
+-        ffurl_closep(&s->hd);
 +    /* A connection through a proxy leads to every origin, but where a reply
 +     * ends is only as certain as its origin states it, so the connection
 +     * is only used for the origin that its path names. */
@@ -124,7 +128,7 @@ index 777225fab1..a75f9a1b25 100644
      if (!s->hd) {
          s->nb_connections++;
          err = ffurl_open_whitelist(&s->hd, buf, AVIO_FLAG_READ_WRITE,
-@@ -415,6 +470,113 @@ static int redirect_cache_set(HTTPContext *s, const char *source, const char *de
+@@ -430,6 +482,113 @@ static int redirect_cache_set(HTTPContext *s, const char *source, const char *de
      return 0;
  }
  
@@ -238,7 +242,7 @@ index 777225fab1..a75f9a1b25 100644
  /* return non zero if error */
  static int http_open_cnx(URLContext *h, AVDictionary **options)
  {
-@@ -424,8 +586,11 @@ static int http_open_cnx(URLContext *h, AVDictionary **options)
+@@ -439,8 +598,11 @@ static int http_open_cnx(URLContext *h, AVDictionary **options)
      int reconnect_delay = 0;
      int reconnect_delay_total = 0;
      uint64_t off;
@@ -250,7 +254,7 @@ index 777225fab1..a75f9a1b25 100644
  redo:
  
      cached = redirect_cache_get(s);
-@@ -448,8 +613,27 @@ redo:
+@@ -463,8 +625,27 @@ redo:
      cur_proxy_auth_type = s->auth_state.auth_type;
  
      off = s->off;
@@ -278,7 +282,7 @@ index 777225fab1..a75f9a1b25 100644
          if (!http_should_reconnect(s, ret) ||
              reconnect_delay > s->reconnect_delay_max ||
              (s->reconnect_max_retries >= 0 && conn_attempts > s->reconnect_max_retries) ||
-@@ -485,7 +669,8 @@ redo:
+@@ -500,7 +681,8 @@ redo:
      if (s->http_code == 401) {
          if ((cur_auth_type == HTTP_AUTH_NONE || s->auth_state.stale) &&
              s->auth_state.auth_type != HTTP_AUTH_NONE && auth_attempts < 4) {
@@ -288,7 +292,7 @@ index 777225fab1..a75f9a1b25 100644
              goto redo;
          } else
              goto fail;
-@@ -493,7 +678,8 @@ redo:
+@@ -508,7 +690,8 @@ redo:
      if (s->http_code == 407) {
          if ((cur_proxy_auth_type == HTTP_AUTH_NONE || s->proxy_auth_state.stale) &&
              s->proxy_auth_state.auth_type != HTTP_AUTH_NONE && auth_attempts < 4) {
@@ -298,7 +302,7 @@ index 777225fab1..a75f9a1b25 100644
              goto redo;
          } else
              goto fail;
-@@ -502,7 +688,8 @@ redo:
+@@ -517,7 +700,8 @@ redo:
           s->http_code == 303 || s->http_code == 307 || s->http_code == 308) &&
          s->new_location) {
          /* url moved, get next */
@@ -308,7 +312,7 @@ index 777225fab1..a75f9a1b25 100644
          if (redirects++ >= s->max_redirects)
              return AVERROR(EIO);
  
-@@ -525,12 +712,16 @@ redo:
+@@ -540,12 +724,16 @@ redo:
          auth_attempts         = 0;
          goto redo;
      }
@@ -325,7 +329,7 @@ index 777225fab1..a75f9a1b25 100644
      if (ret < 0)
          return ret;
      return ff_http_averror(s->http_code, AVERROR(EIO));
-@@ -546,7 +737,7 @@ int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **opts)
+@@ -561,7 +749,7 @@ int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **opts)
      AVDictionary *options = NULL;
      int ret;
      char hostname1[1024], hostname2[1024], proto1[10], proto2[10];
@@ -334,7 +338,7 @@ index 777225fab1..a75f9a1b25 100644
  
      if (!h->prot ||
          !(!strcmp(h->prot->name, "http") ||
-@@ -564,12 +755,21 @@ int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **opts)
+@@ -579,12 +767,21 @@ int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **opts)
                 proto1, proto2);
          return AVERROR(EINVAL);
      }
@@ -362,7 +366,7 @@ index 777225fab1..a75f9a1b25 100644
      }
  
      if (!s->end_chunked_post) {
-@@ -578,8 +778,28 @@ int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **opts)
+@@ -593,8 +790,28 @@ int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **opts)
              return ret;
      }
  
@@ -392,7 +396,7 @@ index 777225fab1..a75f9a1b25 100644
  
      s->end_chunked_post = 0;
      s->chunkend      = 0;
-@@ -959,6 +1179,9 @@ static int parse_content_encoding(URLContext *h, const char *p)
+@@ -993,6 +1210,9 @@ static int parse_content_encoding(URLContext *h, const char *p)
  
          s->compressed = 1;
          inflateEnd(&s->inflate_stream);
@@ -402,7 +406,7 @@ index 777225fab1..a75f9a1b25 100644
          if (inflateInit2(&s->inflate_stream, 32 + 15) != Z_OK) {
              av_log(h, AV_LOG_WARNING, "Error during zlib initialisation: %s\n",
                     s->inflate_stream.msg);
-@@ -1200,6 +1423,10 @@ static int process_line(URLContext *h, char *line, int line_count, int *parsed_h
+@@ -1318,6 +1538,10 @@ static int process_line(URLContext *h, char *line, int line_count, int *parsed_h
  
      /* end of header */
      if (line[0] == '\0') {
@@ -413,7 +417,7 @@ index 777225fab1..a75f9a1b25 100644
          s->end_header = 1;
          return 0;
      }
-@@ -1687,6 +1914,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
+@@ -1894,6 +2118,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
      s->line_count       = 0;
      s->off              = 0;
      s->icy_data_read    = 0;
@@ -421,7 +425,7 @@ index 777225fab1..a75f9a1b25 100644
      s->filesize         = UINT64_MAX;
      s->range_end        = 0;
      s->willclose        = !keep_alive;
-@@ -2094,6 +2322,7 @@ static int http_close(URLContext *h)
+@@ -2335,6 +2560,7 @@ static int http_close(URLContext *h)
  
      if (s->hd)
          ffurl_closep(&s->hd);
@@ -429,7 +433,7 @@ index 777225fab1..a75f9a1b25 100644
      av_dict_free(&s->chained_options);
      av_dict_free(&s->cookie_dict);
      av_dict_free(&s->redirect_cache);
-@@ -2385,13 +2614,27 @@ fail:
+@@ -2630,13 +2856,27 @@ fail:
  static int http_proxy_write(URLContext *h, const uint8_t *buf, int size)
  {
      HTTPContext *s = h->priv_data;

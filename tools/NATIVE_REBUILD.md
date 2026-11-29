@@ -1,10 +1,10 @@
 # Native rebuilds
 
 The upstream recipe links libxml2 2.9.12 and OpenSSL 3.5.7 statically. `RebuildFFmpeg.ps1` builds the
-preset as `9.0.2-1.5.14` and prepares the suffix-free LGPL recipe with
+preset as `9.0.3-1.5.14` and prepares the suffix-free LGPL recipe with
 libxml2 2.15.4 and OpenSSL 3.5.8. The preset sources come from the `ffmpeg_source_repository` fork
 (`SrRapero720/javacpp-presets`, branch `ffmpeg-watermedia-custom`), which upgrades the JavaCPP Presets master to
-FFmpeg 9.0.2 with `libavutil/hwcontext_vulkan.h` mapped into the `avutil` preset (`AVVulkanDeviceContext`,
+FFmpeg 9.0.3 with `libavutil/hwcontext_vulkan.h` mapped into the `avutil` preset (`AVVulkanDeviceContext`,
 `AVVulkanFramesContext`, `AVVkFrame` and the `av_vk_*` functions of `org.bytedeco.ffmpeg.global.avutil`) so WaterMedia
 can decode on its own Vulkan device, and carries the upstream export fix for decoded Vulkan frames.
 The fork's recipe also builds shaderc and libplacebo statically, so FFmpeg compiles its Vulkan shaders with that
@@ -26,16 +26,17 @@ To select GPL, set `ffmpeg_variant=gpl` and the corresponding `ffmpeg_license` i
 That profile retains x264/x265 and the upstream GPL Maven profile, and produces the `-gpl` classifier.
 Both profiles keep the native integrity and behavior checks. Other build versions require matching
 JavaCPP sources, bindings and checksums; runtime loading does not impose a fixed version or license.
-FFmpeg 9.0.2 verifies certificates by default and pins numeric hosts to the certificate's IP identity.
+FFmpeg 9.0.3 verifies certificates by default and pins numeric hosts to the certificate's IP identity.
 The fork's recipe applies `ffmpeg-tls.patch`, which carries the trust options (`tls_verify`, `ca_file`) through
 HTTP, HLS and DASH, including manifests read from local files, and `ffmpeg-tls-winstore.patch`, which loads the
 Windows ROOT store when no `ca_file` is given; on Linux and macOS its OpenSSL reads the system certificates from `/etc/ssl`.
 `RebuildFFmpeg.ps1` applies the checksum-pinned `ffmpeg-headers.patch` right after them; it binds sensitive HTTP
 headers to their original request origin across redirects and nested streams. Its checksum is required for
 candidates using this recipe.
-After it comes the checksum-pinned `ffmpeg-http-keepalive.patch` (14 changes of `libavformat/http.c`, `http.h` and
-`doc/protocols.texi`, listed in its header). It backports FFmpeg's b66d2aca0f, which reuses a connection only for the
-host it is connected to and which 9.0.2 lacks (a reused connection could send credentials to another host). It also
+After it comes the checksum-pinned `ffmpeg-http-keepalive.patch` (13 changes of `libavformat/http.c`, `http.h` and
+`doc/protocols.texi`, listed in its header). FFmpeg 9.0.3 already reuses a connection only for the host it is
+connected to (e7e9e6399c, the backport of b66d2aca0f), and ends a chunked reply of unknown length cleanly instead of
+reconnecting (ac1c6e003f, the backport of 6865eb18f8), which live HLS segments need. The patch
 keeps a second connection for the other host of a redirect, so an HLS segment that its CDN redirects every time costs
 one handshake instead of two, and it resends a request once on a new connection when a kept one dies before any reply.
 A proxy connection is reused only for the same origin, a new request reuses a context only for the hosts of the
@@ -154,7 +155,7 @@ on [JavaCPP Presets master](https://github.com/bytedeco/javacpp-presets) and [Ja
 
 ## Reviewed FFmpeg security fixes
 
-The FFmpeg 9.0.2 release contains every reviewed fix below, so the recipe applies no security backport.
+The FFmpeg 9.0.3 release contains every reviewed fix below, so the recipe applies no security backport.
 CVE-2026-66036 includes its required prerequisite.
 
 | CVE | Upstream fixes |

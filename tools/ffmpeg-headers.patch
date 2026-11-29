@@ -1,8 +1,8 @@
 diff --git a/libavformat/aviobuf.c b/libavformat/aviobuf.c
-index 9cfae12..d004910 100644
+index 6a734ce..0b12400 100644
 --- a/libavformat/aviobuf.c
 +++ b/libavformat/aviobuf.c
-@@ -994,7 +994,7 @@ void ffio_write_lines(AVIOContext *s, const unsigned char *buf, int size,
+@@ -1003,7 +1003,7 @@ void ffio_write_lines(AVIOContext *s, const unsigned char *buf, int size,
  int ffio_copy_url_options(AVIOContext* pb, AVDictionary** avio_opts)
  {
      const char *opts[] = {
@@ -12,7 +12,7 @@ index 9cfae12..d004910 100644
      const char **opt = opts;
      uint8_t *buf = NULL;
 diff --git a/libavformat/http.c b/libavformat/http.c
-index 777225f..b4e3384 100644
+index 4761ad1..65247fd 100644
 --- a/libavformat/http.c
 +++ b/libavformat/http.c
 @@ -87,6 +87,7 @@ typedef struct HTTPContext {
@@ -23,7 +23,7 @@ index 777225f..b4e3384 100644
      char *mime_type;
      char *http_version;
      char *user_agent;
-@@ -176,6 +177,7 @@ static const AVOption http_options[] = {
+@@ -177,6 +178,7 @@ static const AVOption http_options[] = {
      { "tls_verify", "Verify the peer certificate", OFFSET(tls_verify), AV_OPT_TYPE_BOOL, { .i64 = 1 }, 0, 1, D | E },
      { "verify", "Verify the peer certificate", OFFSET(tls_verify), AV_OPT_TYPE_BOOL, { .i64 = 1 }, 0, 1, D | E },
      { "headers", "set custom HTTP headers, can override built in default headers", OFFSET(headers), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D | E },
@@ -31,15 +31,15 @@ index 777225f..b4e3384 100644
      { "content_type", "set a specific content type for the POST messages", OFFSET(content_type), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D | E },
      { "user_agent", "override User-Agent header", OFFSET(user_agent), AV_OPT_TYPE_STRING, { .str = DEFAULT_USER_AGENT }, 0, 0, D },
      { "referer", "override referer header", OFFSET(referer), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D },
-@@ -220,6 +222,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
-                         const char *proxyauth);
+@@ -222,6 +224,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
  static int http_read_header(URLContext *h);
+ static int bind_cookies_to_host(HTTPContext *s);
  static int http_shutdown(URLContext *h, int flags);
 +static int http_same_origin(const char *origin, const char *target);
  
  static int http_tls_options(HTTPContext *s, AVDictionary **options)
  {
-@@ -703,7 +706,6 @@ static int http_write_reply(URLContext* h, int status_code)
+@@ -715,7 +718,6 @@ static int http_write_reply(URLContext* h, int status_code)
                   content_type,
                   s->headers ? s->headers : "");
      }
@@ -47,9 +47,9 @@ index 777225f..b4e3384 100644
      if ((ret = ffurl_write(s->hd, message, message_len)) < 0)
          return ret;
      return 0;
-@@ -808,6 +810,15 @@ static int http_open(URLContext *h, const char *uri, int flags,
-     if (!s->uri)
-         return AVERROR(ENOMEM);
+@@ -823,6 +825,15 @@ static int http_open(URLContext *h, const char *uri, int flags,
+     if (s->cookies && (ret = bind_cookies_to_host(s)) < 0)
+         goto bail_out;
  
 +    // CHILD REQUESTS RETAIN THE ORIGINAL CREDENTIAL SCOPE ACROSS REDIRECTS AND RECONNECTS.
 +    if (!s->header_origin) {
@@ -63,7 +63,7 @@ index 777225f..b4e3384 100644
      if (options)
          av_dict_copy(&s->chained_options, *options, 0);
  
-@@ -1242,7 +1253,6 @@ static int process_line(URLContext *h, char *line, int line_count, int *parsed_h
+@@ -1349,7 +1360,6 @@ static int process_line(URLContext *h, char *line, int line_count, int *parsed_h
              if (!av_isspace(*p))
                  return ff_http_averror(400, AVERROR(EIO));
              *(p++) = '\0';
@@ -71,28 +71,28 @@ index 777225f..b4e3384 100644
              if (!(s->resource = av_strdup(resource)))
                  return AVERROR(ENOMEM);
  
-@@ -1326,8 +1336,9 @@ static int process_line(URLContext *h, char *line, int line_count, int *parsed_h
+@@ -1434,8 +1444,9 @@ static int process_line(URLContext *h, char *line, int line_count, int *parsed_h
              av_free(s->mime_type);
              s->mime_type = av_get_token((const char **)&p, ";");
          } else if (!av_strcasecmp(tag, "Set-Cookie")) {
--            if (parse_cookie(s, p, &s->cookie_dict))
+-            if (parse_cookie(s, p, s->host, &s->cookie_dict))
 -                av_log(h, AV_LOG_WARNING, "Unable to parse '%s'\n", p);
 +            // FOREIGN RESPONSES CANNOT REPLACE COOKIES THAT WILL RETURN TO THE INITIAL ORIGIN.
-+            if (http_same_origin(s->header_origin, s->location) && parse_cookie(s, p, &s->cookie_dict))
++            if (http_same_origin(s->header_origin, s->location) && parse_cookie(s, p, s->host, &s->cookie_dict))
 +                av_log(h, AV_LOG_WARNING, "Unable to parse HTTP cookie\n");
          } else if (!av_strcasecmp(tag, "Icy-MetaInt")) {
              s->icy_metaint = strtoull(p, NULL, 10);
          } else if (!av_strncasecmp(tag, "Icy-", 4)) {
-@@ -1392,7 +1403,7 @@ static int get_cookies(HTTPContext *s, char **cookies, const char *path,
+@@ -1500,7 +1511,7 @@ static int get_cookies(HTTPContext *s, char **cookies, const char *path)
          next = NULL;
          // store the cookie in a dict in case it is updated in the response
-         if (parse_cookie(s, cookie, &s->cookie_dict))
+         if (parse_cookie(s, cookie, NULL, &s->cookie_dict))
 -            av_log(s, AV_LOG_WARNING, "Unable to parse '%s'\n", cookie);
 +            av_log(s, AV_LOG_WARNING, "Unable to parse HTTP cookie\n");
  
          // continue on to the next cookie if this one cannot be parsed
          if (parse_set_cookie(cookie, &cookie_params))
-@@ -1477,8 +1488,6 @@ static int http_read_header(URLContext *h)
+@@ -1592,8 +1603,6 @@ static int http_read_header(URLContext *h)
              return err;
          }
  
@@ -101,7 +101,7 @@ index 777225f..b4e3384 100644
          err = process_line(h, line, s->line_count, &parsed_http_code);
          if (err < 0) {
              if (parsed_http_code) {
-@@ -1509,7 +1518,8 @@ static int http_read_header(URLContext *h)
+@@ -1624,7 +1633,8 @@ static int http_read_header(URLContext *h)
          s->initial_requests = 0; /* unable to use partial requests */
  
      // add any new cookies into the existing cookie string
@@ -111,7 +111,7 @@ index 777225f..b4e3384 100644
      av_dict_free(&s->cookie_dict);
  
      return err;
-@@ -1546,6 +1556,48 @@ static void bprint_escaped_path(AVBPrint *bp, const char *path)
+@@ -1661,6 +1671,48 @@ static void bprint_escaped_path(AVBPrint *bp, const char *path)
      }
  }
  
@@ -160,7 +160,7 @@ index 777225f..b4e3384 100644
  static int http_connect(URLContext *h, const char *path, const char *local_path,
                          const char *hoststr, const char *auth,
                          const char *proxyauth)
-@@ -1558,6 +1610,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
+@@ -1673,6 +1725,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
      const char *method;
      int send_expect_100 = 0;
      int keep_alive = 1;
@@ -168,7 +168,7 @@ index 777225f..b4e3384 100644
  
      av_bprint_init_for_buffer(&request, s->buffer, sizeof(s->buffer));
  
-@@ -1639,14 +1692,14 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
+@@ -1754,14 +1807,14 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
          av_bprintf(&request, "Connection: %s\r\n", keep_alive ? "keep-alive" : "close");
      }
  
@@ -183,9 +183,9 @@ index 777225f..b4e3384 100644
 -    if (!has_header(s->headers, "\r\nCookie: ") && s->cookies) {
 +    if (same_origin && !has_header(s->headers, "\r\nCookie: ") && s->cookies) {
          char *cookies = NULL;
-         if (!get_cookies(s, &cookies, path, hoststr) && cookies) {
+         if (!get_cookies(s, &cookies, local_path) && cookies) {
              av_bprintf(&request, "Cookie: %s\r\n", cookies);
-@@ -1657,8 +1710,49 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
+@@ -1772,8 +1825,49 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
          av_bprintf(&request, "Icy-MetaData: 1\r\n");
  
      /* now add in custom headers */
@@ -236,7 +236,7 @@ index 777225f..b4e3384 100644
  
      if (authstr)
          av_bprintf(&request, "%s", authstr);
-@@ -1666,8 +1760,6 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
+@@ -1781,8 +1875,6 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
          av_bprintf(&request, "Proxy-%s", proxyauthstr);
      av_bprintf(&request, "\r\n");
  
