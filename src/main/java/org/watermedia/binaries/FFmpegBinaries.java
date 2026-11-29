@@ -15,7 +15,7 @@ import java.util.TreeMap;
 import java.util.zip.ZipFile;
 import java.util.zip.CRC32;
 
-/** Installs the bundled FFmpeg natives of this platform into a verified, generation-published directory. */
+// INSTALLS THE BUNDLED FFMPEG NATIVES OF THIS PLATFORM INTO A VERIFIED, GENERATION-PUBLISHED DIRECTORY
 final class FFmpegBinaries {
     private static final long MAX_NATIVE_BYTES = 256L << 20;
     private static final int BUFFER_SIZE = 65_536;

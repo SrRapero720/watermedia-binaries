@@ -14,7 +14,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Properties;
 
-/** Provisions one downloaded executable per platform into a verified, generation-published install directory. */
+// PROVISIONS ONE DOWNLOADED EXECUTABLE PER PLATFORM INTO A VERIFIED, GENERATION-PUBLISHED INSTALL DIRECTORY
 abstract sealed class ExecutableBinary permits YtDlpBinary, BotGuardBinary {
     private static final Marker IT = MarkerManager.getMarker(ExecutableBinary.class.getSimpleName());
 
