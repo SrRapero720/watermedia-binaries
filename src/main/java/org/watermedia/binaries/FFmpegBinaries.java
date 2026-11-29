@@ -22,9 +22,7 @@ final class FFmpegBinaries {
 
     private FFmpegBinaries() {}
 
-    // ==========================================================================
     // INTERNAL API
-    // ==========================================================================
     // READS THE INTEGRITY MANIFEST (SHA-256 PER NATIVE, ARCHIVE HASH AND SIZE) AND INSTALLS THIS PLATFORM'S ZIP
     static Path start(final Path directory) throws IOException {
         // THE ZIPS FOLLOW THE SHARED CLASSIFIER; WINDOWS ON ARM SHIPS NO BUILD

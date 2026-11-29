@@ -122,9 +122,7 @@ abstract sealed class ExecutableBinary permits YtDlpBinary, BotGuardBinary {
         }
     }
 
-    // ==========================================================================
     // INTERNAL API
-    // ==========================================================================
     /** Returns the release this platform should run. */
     protected abstract Release latest() throws IOException;
 
@@ -133,9 +131,7 @@ abstract sealed class ExecutableBinary permits YtDlpBinary, BotGuardBinary {
         Files.move(archive, executable);
     }
 
-    // ==========================================================================
     // NESTED TYPES
-    // ==========================================================================
     // A RELEASE TO INSTALL: ITS VERSION, ITS HTTPS ORIGIN WITHOUT CREDENTIALS AND THE ARCHIVE'S SHA-256
     protected record Release(String version, URI url, String sha256) {
         protected Release {

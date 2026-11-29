@@ -47,9 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 @DisplayName("Native provisioning")
 public class NativeProvisionTest {
-    // ==========================================================================
     // UTILITY
-    // ==========================================================================
     // PUBLISHES A VERIFIED INSTALLATION RECORD FOR release AS THE CURRENT GENERATION OF directory
     private static Path cachedExecutable(final Path directory, final String name, final ExecutableBinary.Release release) throws Exception {
         final Path installed = Files.createDirectory(directory.resolve("installed"));
@@ -114,9 +112,7 @@ public class NativeProvisionTest {
         return new Fixture(version, bytes, HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)), hashes);
     }
 
-    // ==========================================================================
     // NESTED TYPES
-    // ==========================================================================
     @Nested
     @DisplayName("Checksums and trust pins")
     class Integrity {

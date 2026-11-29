@@ -36,9 +36,7 @@ public class RepackToolTest {
     private static final long TOOL_TIMEOUT_MS = 20_000L;
     private static final long KILL_TIMEOUT_MS = 5_000L;
 
-    // ==========================================================================
     // UTILITY
-    // ==========================================================================
     // ONE VERIFIED CANDIDATE PER PLATFORM UNDER directory/candidates, THE INSTALLED ARCHIVES WRITTEN AS "existing <archive>";
     // invalidFinal BREAKS THE LAST VERIFICATION RECORD, missingLinuxJni DROPS libjniavcodec FROM LINUX, gpl SWITCHES THE BUILD
     private static Path candidates(final Path directory, final boolean invalidFinal, final boolean missingLinuxJni, final boolean gpl) throws Exception {
@@ -142,9 +140,7 @@ public class RepackToolTest {
             assertEquals("existing " + archive, Files.readString(root.resolve("src/main/resources/libs/ffmpeg-" + archive + ".zip")), archive + " was replaced");
     }
 
-    // ==========================================================================
     // NESTED TYPES
-    // ==========================================================================
     @Nested
     @DisplayName("Accepted candidates")
     class Accepted {

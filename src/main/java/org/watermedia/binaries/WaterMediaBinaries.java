@@ -30,9 +30,7 @@ public final class WaterMediaBinaries extends WaterMedia.Module {
         return paths.get(id);
     }
 
-    // ==========================================================================
     // INTERNAL API
-    // ==========================================================================
     @Override
     protected void start(final String name, final Path tmp, final Path cwd, final boolean clientSide) throws IOException {
         // A DEDICATED SERVER PLAYS NOTHING, SO IT NEVER PROVISIONS THE NATIVES

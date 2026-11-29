@@ -35,9 +35,7 @@ public final class BotGuardBinary extends ExecutableBinary {
         return snapshots.resolve(hash + ".bin");
     }
 
-    // ==========================================================================
     // INTERNAL API
-    // ==========================================================================
     @Override
     protected Release latest() throws IOException {
         final var pins = new Properties();
@@ -133,9 +131,7 @@ public final class BotGuardBinary extends ExecutableBinary {
         }
     }
 
-    // ==========================================================================
     // UTILITY
-    // ==========================================================================
     // A TAR NUMERIC FIELD: OCTAL DIGITS PADDED WITH NULS OR SPACES ON EITHER SIDE, NEVER BETWEEN DIGITS
     private static long octal(final byte[] data, final int offset, final int length) throws IOException {
         long value = 0;

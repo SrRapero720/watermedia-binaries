@@ -23,9 +23,7 @@ public final class YtDlpBinary extends ExecutableBinary {
         }, "watermedia.ytdlp.binary");
     }
 
-    // ==========================================================================
     // INTERNAL API
-    // ==========================================================================
     @Override
     protected Release latest() throws IOException {
         try {
@@ -51,9 +49,7 @@ public final class YtDlpBinary extends ExecutableBinary {
         }
     }
 
-    // ==========================================================================
     // UTILITY
-    // ==========================================================================
     // BOUNDED HTTPS TEXT WITH FIXED LIMITS, INDEPENDENT OF THE USER'S NETWORK SETTINGS: EVERY HOP MUST BE HTTPS
     private static String fetch(final URI uri) throws IOException {
         try (final NetRequest request = new NetRequest(uri).httpsOnly().maxBytes(2L << 20).deadline(180_000L)
