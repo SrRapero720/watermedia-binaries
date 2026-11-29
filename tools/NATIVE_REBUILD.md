@@ -58,6 +58,8 @@ The other platforms are `linux-x86_64`, `linux-arm64`, `macosx-x86_64` and `maco
 Use each platform's own OS and CPU. Windows requires an initialized MSYS2 MINGW64 environment with
 its `mingw64/bin` and `usr/bin` directories on PATH, plus `MSYSTEM=MINGW64` and
 `MSYS2_PATH_TYPE=inherit`. Linux and macOS prerequisites are listed in the `FFmpeg Rebuild` workflow.
+MinGW's `ar` reads shaderc objects 206 characters below the source directory, so on Windows the script refuses a
+`build/nr/<commit>` prefix longer than 53 characters before compiling, and the workflow builds from a `subst` drive.
 The exact Microsoft JDK is downloaded using a pinned SHA-256 and its installed version is checked.
 Maven and CMake are downloaded as verified archives into this project's `build/native-tools`; Linux also gets the
 pinned Meson there, because libplacebo needs Meson 1.3 or newer and Ubuntu 22.04 ships 0.61.

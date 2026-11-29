@@ -71,9 +71,16 @@ jobs:
         shell: pwsh
         run: ./tools/SetupLinuxNative.ps1
 
+      # THE WORKSPACE PATH (D:\a\watermedia-binaries\watermedia-binaries\) PUTS SHADERC'S DEEPEST OBJECTS PAST MAX_PATH, A subst DRIVE DOES NOT
       - name: Rebuild and verify native classifier
         shell: pwsh
-        run: ./tools/RebuildFFmpeg.ps1 -Platform '${{ matrix.platform }}'
+        run: |
+          if ($IsWindows) {
+            subst W: $env:GITHUB_WORKSPACE
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot map the workspace to a short drive' }
+            Set-Location W:\
+          }
+          ./tools/RebuildFFmpeg.ps1 -Platform '${{ matrix.platform }}'
 
       - name: Upload verified candidate
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
