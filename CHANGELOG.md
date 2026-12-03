@@ -1,3 +1,7 @@
+# 📦 UPDATE 3.0.4
+- 🛠️ Updated _FFmpeg_ to 9.0.3
+- 🛠️ Changed YouTube videos to spend less time connecting while they load, reusing the connections to their servers
+
 # 📦 UPDATE 3.0.3
 - 🐛 Fixed the missing icon in the NeoForge mod list on Minecraft 26.2 and newer
   - Mod developers no longer get a `logoFile` warning screen when the game starts
