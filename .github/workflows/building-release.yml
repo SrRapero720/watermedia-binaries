@@ -98,6 +98,8 @@ jobs:
   curseforge:
     needs: release
     runs-on: ubuntu-latest
+    outputs:
+      result: ${{ steps.result.outputs.result }}
 
     steps:
       - name: Checkout WaterMedia provider
@@ -126,6 +128,31 @@ jobs:
         run: gradle publishCurseforge -x shadowJar --warning-mode fail
         env:
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+
+      # THE UPLOAD ANSWERS WITH THE FILE ID, WHICH NO PUBLIC API LISTS WHILE THE FILE WAITS FOR APPROVAL
+      - name: Read the CurseForge result
+        id: result
+        run: echo "result=$(tr -d '\r\n' < build/publishMods/publishCurseforge.json)" >> "$GITHUB_OUTPUT"
+
+  # THE RELEASE KEEPS THE RESULT AS curseforge.json FOR THE DISCORD ANNOUNCEMENT OF WATERMEDIA, IN A JOB OF ITS OWN SO A
+  # RETRY NEVER UPLOADS THE JAR AGAIN
+  curseforge-file:
+    needs: curseforge
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: .
+
+    steps:
+      - name: Attach the CurseForge result to the release
+        run: |
+          printf '%s' "$RESULT" > curseforge.json
+          gh release upload "$GITHUB_REF_NAME" curseforge.json --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          RESULT: ${{ needs.curseforge.outputs.result }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   modrinth:
     needs: release
