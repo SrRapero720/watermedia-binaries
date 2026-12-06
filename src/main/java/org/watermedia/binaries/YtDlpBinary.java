@@ -2,6 +2,7 @@ package org.watermedia.binaries;
 
 import com.google.gson.JsonObject;
 import org.watermedia.api.util.NetRequest;
+import org.watermedia.tools.DataTool;
 import org.watermedia.tools.IOTool;
 import org.watermedia.tools.JSONTool;
 
@@ -37,15 +38,16 @@ public final class YtDlpBinary extends ExecutableBinary {
                 if (this.name.equals(name)) binary = asset;
                 else if ("SHA2-256SUMS".equals(name)) checksums = URI.create(asset.get("browser_download_url").getAsString());
             }
-            if (binary == null || checksums == null) throw new IOException("yt-dlp release lacks its executable or mandatory SHA2-256SUMS");
+            if (binary == null || checksums == null)
+                throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_YTDLP_ASSETS) + "Failed to read the yt-dlp release " + version + " due to missing " + this.name + " or SHA2-256SUMS");
             final String expected = checksum(fetch(checksums), this.name);
             // GITHUB'S OWN ASSET DIGEST, WHEN PRESENT, MUST AGREE WITH THE PUBLISHED SHA2-256SUMS
             if (binary.has("digest") && !binary.get("digest").isJsonNull()
                     && !binary.get("digest").getAsString().equalsIgnoreCase("sha256:" + expected))
-                throw new IOException("yt-dlp asset digest disagrees with SHA2-256SUMS");
+                throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_YTDLP_DIGEST) + "Failed to read the yt-dlp release " + version + " due to an asset digest that disagrees with SHA2-256SUMS");
             return new Release(version, URI.create(binary.get("browser_download_url").getAsString()), expected);
         } catch (final RuntimeException e) {
-            throw new IOException("Invalid yt-dlp release metadata", e);
+            throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_YTDLP_METADATA) + "Failed to read the yt-dlp release due to invalid metadata", e);
         }
     }
 
@@ -54,7 +56,7 @@ public final class YtDlpBinary extends ExecutableBinary {
     private static String fetch(final URI uri) throws IOException {
         try (final NetRequest request = new NetRequest(uri).httpsOnly().maxBytes(2L << 20).deadline(180_000L)
                 .maxRedirects(8).connectTimeout(15_000).readTimeout(15_000).send()) {
-            if (request.statusCode() != 200) throw new IOException("Download returned HTTP " + request.statusCode() + ": " + uri);
+            if (request.statusCode() != 200) throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_YTDLP_STATUS) + "Failed to read the yt-dlp release due to HTTP " + request.statusCode() + ": " + uri);
             return request.text();
         }
     }
@@ -67,10 +69,10 @@ public final class YtDlpBinary extends ExecutableBinary {
             if (parts.length != 2) continue;
             final String name = parts[1].startsWith("*") ? parts[1].substring(1) : parts[1];
             if (!target.equals(name)) continue;
-            if (result != null) throw new IOException("Duplicate yt-dlp checksum entry: " + target);
+            if (result != null) throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_YTDLP_CHECKSUM_DUPLICATE) + "Failed to read the yt-dlp checksums due to duplicate entry: " + target);
             result = IOTool.requireSha256(parts[0]);
         }
-        if (result == null) throw new IOException("Missing yt-dlp SHA-256 entry: " + target);
+        if (result == null) throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_YTDLP_CHECKSUM_MISSING) + "Failed to read the yt-dlp checksums due to missing entry: " + target);
         return result;
     }
 }

@@ -3,6 +3,8 @@ package org.watermedia.binaries;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.tukaani.xz.LZMA2Options;
 import org.tukaani.xz.XZOutputStream;
@@ -17,10 +19,14 @@ import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.SocketAddress;
 import java.net.URI;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -28,7 +34,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -36,14 +44,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * Verifies the native provisioning of Binaries: yt-dlp checksums and the BotGuard trust pins, FFmpeg generations that
- * repair, replace and fail closed, BotGuard archive extraction, and the executables' override gate, extraction dispatch
- * and offline cache.
+ * Verifies the native provisioning of Binaries: yt-dlp checksums and the BotGuard trust pins, FFmpeg installs that keep
+ * their natives, repair themselves, fail closed and delete the unused ones, BotGuard archive extraction, and the
+ * executables' override check, extraction dispatch, offline cache and old generations.
  */
 @DisplayName("Native provisioning")
 public class NativeProvisionTest {
@@ -89,10 +96,17 @@ public class NativeProvisionTest {
     }
 
     private static Path install(final Path directory, final Fixture fixture) throws IOException {
-        return FFmpegBinaries.install(directory, fixture.version(), fixture.hash(), fixture.zip().length, fixture.libraries(), new ByteArrayInputStream(fixture.zip()));
+        return FFmpegBinaries.install(directory, fixture.version(), fixture.libraries(), new ByteArrayInputStream(fixture.zip()));
     }
 
-    // AN FFmpeg ARCHIVE WITH files PLUS ITS version.cfg, THE ARCHIVE DIGEST AND ONE DIGEST PER LIBRARY
+    // AN ARCHIVE THAT FAILS ON ITS FIRST READ: AN INSTALL THAT RETURNS WITH IT EXTRACTED NOTHING
+    private static InputStream unreadable() {
+        return new InputStream() {
+            @Override public int read() throws IOException { throw new IOException("Interrupted"); }
+        };
+    }
+
+    // AN FFmpeg ARCHIVE WITH files PLUS THE version.cfg THE REAL ZIPS CARRY, AND ONE DIGEST PER LIBRARY
     private static Fixture fixture(final String version, final Map<String, String> files) throws Exception {
         final var output = new ByteArrayOutputStream();
         final var hashes = new LinkedHashMap<String, String>();
@@ -108,8 +122,7 @@ public class NativeProvisionTest {
             zip.write(version.getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
         }
-        final byte[] bytes = output.toByteArray();
-        return new Fixture(version, bytes, HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)), hashes);
+        return new Fixture(version, output.toByteArray(), hashes);
     }
 
     // NESTED TYPES
@@ -145,65 +158,144 @@ public class NativeProvisionTest {
     }
 
     @Nested
-    @DisplayName("FFmpeg generations")
-    class Generations {
+    @DisplayName("FFmpeg installs")
+    class Installs {
         @TempDir Path directory;
 
         @Test
-        @DisplayName("A missing or corrupted library installs a repaired generation next to the intact marker")
-        void extractionRepairsMissingAndCorruptedLibrariesWithIntactMarker() throws Exception {
-            final var fixture = fixture("8.1.2-1.5.14", Map.of("native.dll", "native"));
-            final Path first = install(this.directory, fixture);
-            assertEquals(first, install(this.directory, fixture));
-            Files.writeString(first.resolve("native.dll"), "broken");
-            final Path repaired = install(this.directory, fixture);
-            assertNotEquals(first, repaired);
-            assertEquals("native", Files.readString(repaired.resolve("native.dll")));
-            assertTrue(Files.exists(first));
-            Files.delete(repaired.resolve("native.dll"));
-            final Path replaced = install(this.directory, fixture);
-            assertNotEquals(repaired, replaced);
-            assertEquals(replaced, IOTool.currentGeneration(this.directory));
-        }
-
-        @Test
-        @DisplayName("A different build qualifier installs a new generation")
-        void differentBuildQualifierInstallsNewGeneration() throws Exception {
-            final Path first = install(this.directory, fixture("8.1.2-one", Map.of("native.dll", "native")));
-            final Path second = install(this.directory, fixture("8.1.2-two", Map.of("native.dll", "native")));
-            assertNotEquals(first, second);
-            assertEquals("8.1.2-one", Files.readString(first.resolve("version.cfg")));
-            assertEquals("8.1.2-two", Files.readString(second.resolve("version.cfg")));
-        }
-
-        @Test
-        @DisplayName("An interrupted installation keeps the previous generation")
-        void interruptedInstallationPreservesPreviousGeneration() throws Exception {
-            final Path previous = install(this.directory, fixture("old", Map.of("native.dll", "native")));
-            final var next = fixture("new", Map.of("native.dll", "updated"));
-            final InputStream failing = new InputStream() {
-                @Override public int read() throws IOException { throw new IOException("Interrupted"); }
-            };
-            assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, next.version(), next.hash(), next.zip().length, next.libraries(), failing));
-            assertEquals(previous, IOTool.currentGeneration(this.directory));
-            try (final var files = Files.list(this.directory)) {
-                assertEquals(1, files.filter(Files::isDirectory).count());
+        @DisplayName("An install lands in the folder of its version, and the next start keeps it without reading the archive")
+        void nextStartKeepsTheInstall() throws Exception {
+            final var fixture = fixture("9.0.3-1.5.14", Map.of("native.dll", "native", "glue.dll", "glue"));
+            final Path installed = install(this.directory, fixture);
+            assertEquals(this.directory.resolve("9.0.3-1.5.14"), installed);
+            assertEquals("native", Files.readString(installed.resolve("native.dll")));
+            assertEquals("glue", Files.readString(installed.resolve("glue.dll")));
+            try (final var files = Files.list(installed)) {
+                assertEquals(Set.of("native.dll", "glue.dll", "usage.date"), files.map(file -> file.getFileName().toString()).collect(Collectors.toSet()));
             }
-            assertNotEquals(previous, install(this.directory, next));
+            assertEquals(installed, FFmpegBinaries.install(this.directory, fixture.version(), fixture.libraries(), unreadable()));
         }
 
         @Test
-        @DisplayName("A wrong archive digest or an unexpected entry path fails closed")
-        void archiveDigestAndUnexpectedPathsFailClosed() throws Exception {
+        @DisplayName("A broken or missing native is extracted again and a file the manifest does not name is deleted")
+        void brokenInstallIsRepaired() throws Exception {
+            final var fixture = fixture("9.0.3-1.5.14", Map.of("native.dll", "native", "glue.dll", "glue"));
+            final Path installed = install(this.directory, fixture);
+            Files.writeString(installed.resolve("native.dll"), "broken");
+            Files.delete(installed.resolve("glue.dll"));
+            Files.writeString(installed.resolve("planted.dll"), "stranger");
+            Files.writeString(Files.createDirectory(installed.resolve("folder")).resolve("nested.dll"), "stranger");
+            assertEquals(installed, install(this.directory, fixture));
+            assertEquals("native", Files.readString(installed.resolve("native.dll")));
+            assertEquals("glue", Files.readString(installed.resolve("glue.dll")));
+            assertFalse(Files.exists(installed.resolve("planted.dll")), "the stranger file stayed");
+            assertFalse(Files.exists(installed.resolve("folder")), "the stranger folder stayed");
+        }
+
+        @Test
+        @DisplayName("Another version installs next to the one that was there")
+        void versionsLiveSideBySide() throws Exception {
+            final Path first = install(this.directory, fixture("9.0.3-1.5.14", Map.of("native.dll", "one")));
+            final Path second = install(this.directory, fixture("9.1.0-1.5.14", Map.of("native.dll", "two")));
+            assertNotEquals(first, second);
+            assertEquals("one", Files.readString(first.resolve("native.dll")));
+            assertEquals("two", Files.readString(second.resolve("native.dll")));
+        }
+
+        @Test
+        @DisplayName("An interrupted or forged archive leaves no native behind, keeps the other installs and the next start completes it")
+        void failedInstallLeavesNoNative() throws Exception {
+            final Path previous = install(this.directory, fixture("9.0.2-1.5.14", Map.of("native.dll", "previous")));
+            final var fixture = fixture("9.0.3-1.5.14", Map.of("native.dll", "native"));
+            assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, fixture.version(), fixture.libraries(), unreadable()));
+            // SAME NAME, OTHER BYTES: THE DIGEST OF THE MANIFEST REFUSES THE NATIVE
+            final var forged = fixture("9.0.3-1.5.14", Map.of("native.dll", "forged"));
+            final IOException refused = assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, fixture.version(), fixture.libraries(), new ByteArrayInputStream(forged.zip())));
+            assertTrue(refused.getMessage().startsWith("(wm_err:0149)"), refused.getMessage());
+            try (final var files = Files.list(this.directory.resolve("9.0.3-1.5.14"))) {
+                assertEquals(List.of(), files.toList(), "a failed install left files");
+            }
+            assertEquals("previous", Files.readString(previous.resolve("native.dll")));
+            assertEquals("native", Files.readString(install(this.directory, fixture).resolve("native.dll")));
+        }
+
+        @Test
+        @DisplayName("An archive without a native of the manifest, an entry that climbs out or a version that names no folder installs nothing")
+        void archiveAndVersionFailClosed() throws Exception {
             final var good = fixture("v1", Map.of("native.dll", "native"));
-            assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, good.version(), "0".repeat(64), good.zip().length, good.libraries(),
-                    new ByteArrayInputStream(good.zip())));
-            // A VERIFIED ARCHIVE WHOSE ENTRY CLIMBS OUT OF ITS STAGE (directory/install-*) INTO directory ITSELF
+            // THE ENTRY WOULD LAND IN directory ITSELF, OUT OF THE FOLDER OF ITS VERSION
             final var unsafe = fixture("v1", Map.of("../escape", "bad"));
-            assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, unsafe.version(), unsafe.hash(), unsafe.zip().length, good.libraries(),
-                    new ByteArrayInputStream(unsafe.zip())));
-            assertFalse(Files.exists(this.directory.resolve("escape")), "the entry escaped its stage");
-            assertNull(IOTool.currentGeneration(this.directory));
+            final IOException incomplete = assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, "v1", good.libraries(), new ByteArrayInputStream(unsafe.zip())));
+            assertTrue(incomplete.getMessage().startsWith("(wm_err:9019)"), incomplete.getMessage());
+            assertFalse(Files.exists(this.directory.resolve("escape")), "the entry escaped its folder");
+            assertFalse(Files.exists(this.directory.resolve("v1").resolve("native.dll")));
+            for (final String version: new String[] { "../up", "a/b", "", ".hidden" }) {
+                final IOException invalid = assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, version, good.libraries(), new ByteArrayInputStream(good.zip())));
+                assertTrue(invalid.getMessage().startsWith("(wm_err:9016)"), invalid.getMessage());
+            }
+        }
+
+        @Test
+        @DisplayName("Every start dates its install, and the installs without a start in 30 days or without a date are deleted")
+        void unusedInstallsAreDeleted() throws Exception {
+            final var recent = fixture("9.0.2-1.5.14", Map.of("native.dll", "recent"));
+            final Path old = install(this.directory, fixture("9.0.1-1.5.14", Map.of("native.dll", "old")));
+            final Instant before = Instant.now();
+            final Path kept = install(this.directory, recent);
+            final Instant dated = Instant.parse(Files.readString(kept.resolve("usage.date")));
+            assertFalse(dated.isBefore(before) || dated.isAfter(Instant.now()), "the start did not date its install");
+
+            Files.writeString(old.resolve("usage.date"), Instant.now().minus(31, ChronoUnit.DAYS).toString());
+            Files.writeString(kept.resolve("usage.date"), Instant.now().minus(29, ChronoUnit.DAYS).toString());
+            // WHAT 3.0.4 AND OLDER LEFT BEHIND: UNDATED install-* GENERATIONS AND THEIR current POINTER
+            final Path legacy = Files.createDirectory(this.directory.resolve("install-4985273749580377714"));
+            Files.writeString(legacy.resolve("native.dll"), "legacy");
+            Files.writeString(this.directory.resolve("current"), legacy.getFileName().toString());
+            final Path undated = Files.createDirectory(this.directory.resolve("8.1.2-1.5.14"));
+            Files.writeString(undated.resolve("usage.date"), "not a date");
+
+            final Path current = install(this.directory, fixture("9.0.3-1.5.14", Map.of("native.dll", "current")));
+            assertFalse(Files.exists(old), "an install without a start in 31 days stayed");
+            assertTrue(Files.exists(kept), "an install started 29 days ago was deleted");
+            assertFalse(Files.exists(legacy), "an undated generation stayed");
+            assertFalse(Files.exists(this.directory.resolve("current")), "the pointer of the old layout stayed");
+            assertFalse(Files.exists(undated), "an install with an unreadable date stayed");
+
+            // THE START OF THE OLDER VERSION DATES IT AGAIN AND SPARES THE ONE STARTED A MOMENT AGO
+            final Instant restart = Instant.now();
+            install(this.directory, recent);
+            assertFalse(Instant.parse(Files.readString(kept.resolve("usage.date"))).isBefore(restart), "the start did not date its install again");
+            assertTrue(Files.exists(current), "an install started a moment ago was deleted");
+        }
+
+        @Test
+        @EnabledOnOs(OS.WINDOWS)
+        @DisplayName("An install whose library a process holds stays whole and its natives are never replaced")
+        void installInUseStaysWhole() throws Exception {
+            final var fixture = fixture("9.0.2-1.5.14", Map.of("native.dll", "native", "glue.dll", "glue"));
+            final var other = fixture("9.0.3-1.5.14", Map.of("native.dll", "other"));
+            final Path held = install(this.directory, fixture);
+            Files.writeString(held.resolve("usage.date"), Instant.EPOCH.toString());
+            // THE SHARING OF A LOADED LIBRARY: ANYONE MAY READ IT, NOBODY MAY WRITE OR DELETE IT. ITS OPTIONS LIVE IN A JDK ENUM
+            // OUTSIDE THE PUBLIC API, READ BY NAME BECAUSE JAVAC WARNS ABOUT ITS IMPORT
+            final OpenOption[] loaded = Arrays.stream(Class.forName("com.sun.nio.file.ExtendedOpenOption").getEnumConstants())
+                    .filter(option -> option.toString().equals("NOSHARE_WRITE") || option.toString().equals("NOSHARE_DELETE"))
+                    .map(OpenOption.class::cast).toArray(OpenOption[]::new);
+            assertEquals(2, loaded.length, "the JDK lost its sharing options");
+            try (final var library = FileChannel.open(held.resolve("native.dll"), loaded)) {
+                install(this.directory, other);
+                try (final var files = Files.list(held)) {
+                    assertEquals(3, files.count(), "the install in use lost files");
+                }
+                // A BUILD WITH OTHER BYTES UNDER THE SAME VERSION CANNOT TAKE THE PLACE OF THE LOADED NATIVE
+                final var rebuilt = fixture("9.0.2-1.5.14", Map.of("native.dll", "rebuilt", "glue.dll", "glue"));
+                final IOException refused = assertThrows(IOException.class, () -> install(this.directory, rebuilt));
+                assertTrue(refused.getMessage().startsWith("(wm_err:9018)"), refused.getMessage());
+                assertEquals("native", Files.readString(held.resolve("native.dll")));
+            }
+            // ONCE RELEASED, THE NEXT START OF ANOTHER VERSION DELETES IT
+            install(this.directory, other);
+            assertFalse(Files.exists(held), "the released install stayed");
         }
     }
 
@@ -256,7 +348,7 @@ public class NativeProvisionTest {
                 System.setProperty(property, Files.writeString(this.directory.resolve("override"), "host").toString());
                 // NO WaterMedia LOAD IN THIS JVM, SO BINARIES PUBLISHED NO CACHE DIRECTORY
                 final IOException failure = assertThrows(IOException.class, () -> new YtDlpBinary().executable());
-                assertEquals("WaterMedia Binaries is not initialized: " + WaterMediaBinaries.YTDLP_ID, failure.getMessage());
+                assertEquals("(wm_err:9001) Failed to find the " + WaterMediaBinaries.YTDLP_ID + " folder due to WaterMedia not being started", failure.getMessage());
             } finally {
                 if (previous == null) System.clearProperty(property);
                 else System.setProperty(property, previous);
@@ -295,7 +387,7 @@ public class NativeProvisionTest {
         }
 
         @Test
-        @DisplayName("The executable cache uses the pinned release and survives an offline lookup")
+        @DisplayName("The executable cache uses the pinned release, survives an offline lookup and drops the generations behind it")
         void executableCacheUsesPinnedReleaseAndSurvivesOfflineLookup() throws Exception {
             final YtDlpBinary ytdlp = new YtDlpBinary();
             final BotGuardBinary botguard = new BotGuardBinary();
@@ -306,6 +398,10 @@ public class NativeProvisionTest {
             final Path ytdlpFile = cachedExecutable(ytdlpDir, ytdlp.name,
                     new ExecutableBinary.Release("offline", URI.create("https://offline.invalid/yt-dlp"), "a".repeat(64)));
             final Path botguardFile = cachedExecutable(botguardDir, botguard.name, botguard.latest());
+            // WHAT EARLIER RELEASES LEFT NEXT TO THE CURRENT GENERATION, AND THE SNAPSHOTS THAT ARE NO GENERATION
+            final Path stale = Files.writeString(Files.createDirectory(ytdlpDir.resolve("install-1234")).resolve(ytdlp.name), "older release");
+            final Path snapshot = Files.writeString(Files.createDirectory(botguardDir.resolve("snapshots")).resolve("kept.bin"), "snapshot");
+            Files.createDirectory(botguardDir.resolve("install-5678"));
             final Field paths = WaterMediaBinaries.class.getDeclaredField("paths");
             paths.setAccessible(true);
             final Object previousPaths = paths.get(null);
@@ -335,6 +431,9 @@ public class NativeProvisionTest {
                 assertEquals(ytdlpFile, ytdlp.executable());
                 assertEquals(ytdlpFile.getParent(), IOTool.currentGeneration(ytdlpDir));
                 assertEquals(botguardFile.getParent(), IOTool.currentGeneration(botguardDir));
+                assertFalse(Files.exists(stale.getParent()), "a yt-dlp generation behind the current one stayed");
+                assertFalse(Files.exists(botguardDir.resolve("install-5678")), "a BotGuard generation behind the current one stayed");
+                assertTrue(Files.isRegularFile(snapshot), "the BotGuard snapshots were deleted");
             } finally {
                 ProxySelector.setDefault(previousProxy);
                 paths.set(null, previousPaths);
@@ -346,5 +445,5 @@ public class NativeProvisionTest {
         }
     }
 
-    private record Fixture(String version, byte[] zip, String hash, Map<String, String> libraries) {}
+    private record Fixture(String version, byte[] zip, Map<String, String> libraries) {}
 }

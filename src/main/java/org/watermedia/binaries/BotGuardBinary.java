@@ -1,6 +1,7 @@
 package org.watermedia.binaries;
 
 import org.tukaani.xz.XZInputStream;
+import org.watermedia.tools.DataTool;
 import org.watermedia.tools.IOTool;
 
 import java.io.BufferedInputStream;
@@ -40,14 +41,14 @@ public final class BotGuardBinary extends ExecutableBinary {
     protected Release latest() throws IOException {
         final var pins = new Properties();
         try (final var input = BotGuardBinary.class.getResourceAsStream("/META-INF/botguard-pins.properties")) {
-            if (input == null) throw new IOException("BotGuard trust manifest is missing");
+            if (input == null) throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_BOTGUARD_PINS_MISSING) + "Failed to read the BotGuard trust pins due to missing resource");
             pins.load(input);
         }
         try {
             final String key = IOTool.platform();
             return new Release(pins.getProperty("version"), URI.create(pins.getProperty(key + ".url")), pins.getProperty(key + ".sha256"));
         } catch (final RuntimeException e) {
-            throw new IOException("Invalid BotGuard trust manifest for " + IOTool.platform(), e);
+            throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_BOTGUARD_PINS_INVALID) + "Failed to read the BotGuard trust pins due to invalid entry for " + IOTool.platform(), e);
         }
     }
 
@@ -63,7 +64,7 @@ public final class BotGuardBinary extends ExecutableBinary {
             try (final var zip = new ZipFile(archive.toFile())) {
                 final var entries = zip.stream().filter(entry -> entry.getName().equals(name)).toList();
                 if (entries.size() != 1 || entries.get(0).isDirectory() || entries.get(0).getSize() <= 0 || entries.get(0).getSize() > MAX_EXECUTABLE_BYTES)
-                    throw new IOException("BotGuard archive lacks one valid " + name);
+                    throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_BOTGUARD_ZIP_ENTRY) + "Failed to extract BotGuard due to a ZIP without one valid " + name);
                 final var entry = entries.get(0);
                 final var crc = new CRC32();
                 long total = 0;
@@ -72,12 +73,12 @@ public final class BotGuardBinary extends ExecutableBinary {
                     int count;
                     while ((count = input.read(buffer)) != -1) {
                         total += count;
-                        if (total > MAX_EXECUTABLE_BYTES) throw new IOException("BotGuard executable exceeds its size limit");
+                        if (total > MAX_EXECUTABLE_BYTES) throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_BOTGUARD_ZIP_OVERSIZE) + "Failed to extract BotGuard due to an executable over its size limit");
                         output.write(buffer, 0, count);
                         crc.update(buffer, 0, count);
                     }
                 }
-                if (total != entry.getSize() || crc.getValue() != entry.getCrc()) throw new IOException("BotGuard ZIP entry failed CRC or size validation");
+                if (total != entry.getSize() || crc.getValue() != entry.getCrc()) throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_BOTGUARD_ZIP_CORRUPT) + "Failed to extract BotGuard due to CRC or size mismatch of its ZIP entry");
             }
             return;
         }
@@ -87,7 +88,7 @@ public final class BotGuardBinary extends ExecutableBinary {
             boolean found = false;
             long total = 0;
             while (true) {
-                if (input.readNBytes(header, 0, header.length) != header.length) throw new IOException("Truncated BotGuard TAR header");
+                if (input.readNBytes(header, 0, header.length) != header.length) throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_BOTGUARD_TAR_HEADER) + "Failed to extract BotGuard due to truncated TAR header");
                 boolean zero = true;
                 for (final byte value: header) zero &= value == 0;
                 if (zero) {
@@ -95,8 +96,8 @@ public final class BotGuardBinary extends ExecutableBinary {
                     int count;
                     while ((count = input.read(buffer)) != -1) {
                         total += count;
-                        if (total > MAX_EXECUTABLE_BYTES * 2) throw new IOException("BotGuard archive exceeds its size limit");
-                        for (int i = 0; i < count; i++) if (buffer[i] != 0) throw new IOException("Unexpected data after BotGuard TAR end");
+                        if (total > MAX_EXECUTABLE_BYTES * 2) throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_BOTGUARD_TAR_PADDING_OVERSIZE) + "Failed to extract BotGuard due to TAR padding over the size limit");
+                        for (int i = 0; i < count; i++) if (buffer[i] != 0) throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_BOTGUARD_TAR_PADDING) + "Failed to extract BotGuard due to data after the TAR end");
                     }
                     break;
                 }
@@ -105,21 +106,21 @@ public final class BotGuardBinary extends ExecutableBinary {
                 // AND NAME PREFIX AT 345; THE WANTED ENTRY MUST BE ONE NON-EMPTY REGULAR FILE WITHOUT A PREFIX
                 long checksum = 0;
                 for (int i = 0; i < header.length; i++) checksum += i >= 148 && i < 156 ? 32 : header[i] & 255;
-                if (checksum != octal(header, 148, 8)) throw new IOException("Invalid BotGuard TAR header checksum");
+                if (checksum != octal(header, 148, 8)) throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_BOTGUARD_TAR_CHECKSUM) + "Failed to extract BotGuard due to invalid TAR header checksum");
                 final long size = octal(header, 124, 12);
                 total += 512 + size;
-                if (size > MAX_EXECUTABLE_BYTES || total > MAX_EXECUTABLE_BYTES * 2) throw new IOException("BotGuard archive exceeds its size limit");
+                if (size > MAX_EXECUTABLE_BYTES || total > MAX_EXECUTABLE_BYTES * 2) throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_BOTGUARD_TAR_OVERSIZE) + "Failed to extract BotGuard due to a TAR over the size limit");
                 int end = 0;
                 while (end < 100 && header[end] != 0) end++;
                 final String file = new String(header, 0, end, StandardCharsets.UTF_8);
                 final boolean wanted = name.equals(file) || ("./" + name).equals(file);
                 if (wanted && (found || size == 0 || header[345] != 0 || (header[156] != 0 && header[156] != '0')))
-                    throw new IOException("Invalid or duplicate BotGuard TAR executable");
+                    throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_BOTGUARD_TAR_EXECUTABLE) + "Failed to extract BotGuard due to invalid or duplicate TAR executable");
                 try (final var output = wanted ? Files.newOutputStream(executable) : OutputStream.nullOutputStream()) {
                     long remaining = size;
                     while (remaining > 0) {
                         final int count = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
-                        if (count < 0) throw new IOException("Truncated BotGuard TAR entry");
+                        if (count < 0) throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_BOTGUARD_TAR_TRUNCATED) + "Failed to extract BotGuard due to truncated TAR entry");
                         output.write(buffer, 0, count);
                         remaining -= count;
                     }
@@ -127,7 +128,7 @@ public final class BotGuardBinary extends ExecutableBinary {
                 input.skipNBytes((512 - size % 512) % 512);
                 found |= wanted;
             }
-            if (!found) throw new IOException("BotGuard TAR does not contain " + name);
+            if (!found) throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_BOTGUARD_TAR_MISSING) + "Failed to extract BotGuard due to a TAR without " + name);
         }
     }
 
@@ -142,7 +143,7 @@ public final class BotGuardBinary extends ExecutableBinary {
                 if (value != 0) ended = true;
                 continue;
             }
-            if (ended || c < '0' || c > '7') throw new IOException("Invalid BotGuard TAR numeric field");
+            if (ended || c < '0' || c > '7') throw new IOException(DataTool.errCode(WaterMediaBinaries.ERR_BIN_BOTGUARD_TAR_NUMBER) + "Failed to extract BotGuard due to invalid TAR numeric field");
             value = Math.addExact(Math.multiplyExact(value, 8), c - '0');
         }
         return value;
