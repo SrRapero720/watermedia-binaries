@@ -9,11 +9,12 @@ YouTube, SoundCloud, Facebook and Instagram. Nothing to compile or install, just
 <p align="center" style="text-align: center;">
 <img src="https://raw.githubusercontent.com/SrRapero720/watermedia-binaries/master/docs/assets/windows64.png" width="64" height="64" alt="Windows x64" title="Windows x64">
 <img src="https://raw.githubusercontent.com/SrRapero720/watermedia-binaries/master/docs/assets/linux64.png" width="64" height="64" alt="Linux x64" title="Linux x64">
+<img src="https://raw.githubusercontent.com/SrRapero720/watermedia-binaries/master/docs/assets/linuxarm.png" width="64" height="64" alt="Linux ARM" title="Linux ARM">
 <img src="https://raw.githubusercontent.com/SrRapero720/watermedia-binaries/master/docs/assets/mac64.png" width="64" height="64" alt="macOS Intel" title="macOS Intel">
 <img src="https://raw.githubusercontent.com/SrRapero720/watermedia-binaries/master/docs/assets/macarm.png" width="64" height="64" alt="macOS Apple Silicon" title="macOS Apple Silicon">
 </p>
 
-Linux runs on ARM64 too. Windows on ARM and Android aren't supported.
+Windows on ARM and Android aren't supported.
 
 <h1 style="color: #EB622B;"><strong>⚖️ LICENSE</strong></h1>
 
