@@ -5,3 +5,5 @@
 /config
 /.idea
 !/.idea/icon.svg
+/token
+/token.*
