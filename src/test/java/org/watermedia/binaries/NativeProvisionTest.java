@@ -7,6 +7,8 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.tukaani.xz.LZMA2Options;
+import org.tukaani.xz.XZFormatException;
+import org.tukaani.xz.XZInputStream;
 import org.tukaani.xz.XZOutputStream;
 import org.watermedia.tools.IOTool;
 
@@ -96,7 +98,7 @@ public class NativeProvisionTest {
     }
 
     private static Path install(final Path directory, final Fixture fixture) throws IOException {
-        return FFmpegBinaries.install(directory, fixture.version(), fixture.libraries(), new ByteArrayInputStream(fixture.zip()));
+        return FFmpegBinaries.install(directory, fixture.version(), fixture.libraries(), new ByteArrayInputStream(fixture.archive()));
     }
 
     // AN ARCHIVE THAT FAILS ON ITS FIRST READ: AN INSTALL THAT RETURNS WITH IT EXTRACTED NOTHING
@@ -106,11 +108,11 @@ public class NativeProvisionTest {
         };
     }
 
-    // AN FFmpeg ARCHIVE WITH files PLUS THE version.cfg THE REAL ZIPS CARRY, AND ONE DIGEST PER LIBRARY
+    // AN FFmpeg ARCHIVE (A ZIP IN ONE XZ STREAM) WITH files PLUS THE version.cfg THE REAL ONES CARRY, AND ONE DIGEST PER LIBRARY
     private static Fixture fixture(final String version, final Map<String, String> files) throws Exception {
         final var output = new ByteArrayOutputStream();
         final var hashes = new LinkedHashMap<String, String>();
-        try (final var zip = new ZipOutputStream(output)) {
+        try (final var zip = new ZipOutputStream(new XZOutputStream(output, new LZMA2Options()))) {
             for (final var file: files.entrySet()) {
                 final byte[] data = file.getValue().getBytes(StandardCharsets.UTF_8);
                 hashes.put(file.getKey(), HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data)));
@@ -210,7 +212,7 @@ public class NativeProvisionTest {
             assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, fixture.version(), fixture.libraries(), unreadable()));
             // SAME NAME, OTHER BYTES: THE DIGEST OF THE MANIFEST REFUSES THE NATIVE
             final var forged = fixture("9.0.3-1.5.14", Map.of("native.dll", "forged"));
-            final IOException refused = assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, fixture.version(), fixture.libraries(), new ByteArrayInputStream(forged.zip())));
+            final IOException refused = assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, fixture.version(), fixture.libraries(), new ByteArrayInputStream(forged.archive())));
             assertTrue(refused.getMessage().startsWith("(wm_err:0149)"), refused.getMessage());
             try (final var files = Files.list(this.directory.resolve("9.0.3-1.5.14"))) {
                 assertEquals(List.of(), files.toList(), "a failed install left files");
@@ -225,13 +227,25 @@ public class NativeProvisionTest {
             final var good = fixture("v1", Map.of("native.dll", "native"));
             // THE ENTRY WOULD LAND IN directory ITSELF, OUT OF THE FOLDER OF ITS VERSION
             final var unsafe = fixture("v1", Map.of("../escape", "bad"));
-            final IOException incomplete = assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, "v1", good.libraries(), new ByteArrayInputStream(unsafe.zip())));
+            final IOException incomplete = assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, "v1", good.libraries(), new ByteArrayInputStream(unsafe.archive())));
             assertTrue(incomplete.getMessage().startsWith("(wm_err:9019)"), incomplete.getMessage());
             assertFalse(Files.exists(this.directory.resolve("escape")), "the entry escaped its folder");
             assertFalse(Files.exists(this.directory.resolve("v1").resolve("native.dll")));
             for (final String version: new String[] { "../up", "a/b", "", ".hidden" }) {
-                final IOException invalid = assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, version, good.libraries(), new ByteArrayInputStream(good.zip())));
+                final IOException invalid = assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, version, good.libraries(), new ByteArrayInputStream(good.archive())));
                 assertTrue(invalid.getMessage().startsWith("(wm_err:9016)"), invalid.getMessage());
+            }
+        }
+
+        @Test
+        @DisplayName("An archive that is no XZ stream, as the plain ZIP of 3.0.4, installs nothing")
+        void plainZipInstallsNothing() throws Exception {
+            final var fixture = fixture("9.0.3-1.5.14", Map.of("native.dll", "native"));
+            final byte[] zip;
+            try (final var input = new XZInputStream(new ByteArrayInputStream(fixture.archive()))) { zip = input.readAllBytes(); }
+            assertThrows(XZFormatException.class, () -> FFmpegBinaries.install(this.directory, fixture.version(), fixture.libraries(), new ByteArrayInputStream(zip)));
+            try (final var files = Files.list(this.directory.resolve("9.0.3-1.5.14"))) {
+                assertEquals(List.of(), files.toList(), "a plain ZIP installed files");
             }
         }
 
@@ -307,8 +321,11 @@ public class NativeProvisionTest {
         @Test
         @DisplayName("A BotGuard ZIP must contain the expected executable")
         void botguardZipMustContainExpectedExecutable() throws Exception {
+            // THE ZIP INSIDE THE XZ STREAM OF AN FFmpeg FIXTURE, WHOSE ONLY ENTRY CLIMBS OUT
             final var wrong = fixture("unused", Map.of("../rustypipe-botguard.exe", "bad"));
-            final Path archive = Files.write(this.directory.resolve("archive.zip"), wrong.zip);
+            final byte[] zip;
+            try (final var input = new XZInputStream(new ByteArrayInputStream(wrong.archive()))) { zip = input.readAllBytes(); }
+            final Path archive = Files.write(this.directory.resolve("archive.zip"), zip);
             assertThrows(IOException.class, () -> BotGuardBinary.extract(archive, this.directory.resolve("binary"), "rustypipe-botguard.exe"));
             assertFalse(Files.exists(this.directory.resolve("binary")));
         }
@@ -445,5 +462,5 @@ public class NativeProvisionTest {
         }
     }
 
-    private record Fixture(String version, byte[] zip, Map<String, String> libraries) {}
+    private record Fixture(String version, byte[] archive, Map<String, String> libraries) {}
 }

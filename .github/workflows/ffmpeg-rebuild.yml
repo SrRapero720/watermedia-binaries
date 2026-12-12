@@ -155,16 +155,26 @@ jobs:
           path: build/rebuilt/macosx-arm64
           digest-mismatch: error
 
+      # THE REPACKER WRITES XZ WITH XZ FOR JAVA, PINNED BY xz_version AND xz_sha256
+      - name: Download verified XZ for Java
+        shell: pwsh
+        run: |
+          $version = ((Get-Content gradle.properties | Select-String '^xz_version=').Line -split '=', 2)[1]
+          $hash = ((Get-Content gradle.properties | Select-String '^xz_sha256=').Line -split '=', 2)[1]
+          New-Item -ItemType Directory -Force build | Out-Null
+          Invoke-WebRequest -Uri "https://repo1.maven.org/maven2/org/tukaani/xz/$version/xz-$version.jar" -OutFile build/xz.jar
+          if ((Get-FileHash build/xz.jar -Algorithm SHA256).Hash -ine $hash) { throw 'XZ for Java SHA-256 mismatch' }
+
       - name: Repack verified native set
         shell: pwsh
-        run: java tools/RepackFFmpeg.java . build/rebuilt
+        run: java -cp build/xz.jar tools/RepackFFmpeg.java . build/rebuilt
 
       - name: Upload verified native archives
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: ffmpeg-native
           path: |
-            src/main/resources/libs/ffmpeg-*.zip
+            src/main/resources/libs/ffmpeg-*.zip.xz
             libs/ffmpeg-*.jar
             tools/ffmpeg-manifest.properties
           if-no-files-found: error

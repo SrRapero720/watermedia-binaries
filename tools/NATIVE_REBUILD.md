@@ -141,16 +141,19 @@ An `all` run repacks only after every matrix target succeeds. It downloads each 
 its own platform directory, validates the five records as one set and uploads the completed `ffmpeg-native`
 resource bundle. Single-platform retries stop after uploading their candidate.
 All five candidates must pass before replacing the distributed native set. Updating a recipe does
-not change the currently bundled ZIPs by itself; the source manifest must match any replaced archives.
+not change the currently bundled archives by itself; the source manifest must match any replaced archives.
 
-Collect all five artifact directories under `build/rebuilt/<platform>` and run:
+Collect all five artifact directories under `build/rebuilt/<platform>` and run it with the XZ for Java jar of
+`xz_version` (`xz_sha256` pins it, the repack job downloads it from Maven Central):
 
 ```powershell
-java tools/RepackFFmpeg.java . build/rebuilt
+java -cp <xz-1.12.jar> tools/RepackFFmpeg.java . build/rebuilt
 ```
 
-The repacker requires matching source/version/verification records and candidate SHA-256 hashes,
-then verifies every native file after DEFLATE level 9 compression. It records rebuilt provenance in
+The repacker requires matching source/version/verification records and candidate SHA-256 hashes, then writes
+`ffmpeg-<platform>.zip.xz`: a ZIP of stored natives in one XZ stream, through the BCJ filter of the platform's CPU and
+LZMA2 at preset 9 with a 32 MiB dictionary, about a third smaller than the former DEFLATE ZIPs. It reads every native
+back as the installer does, removes the former `ffmpeg-<platform>.zip` files and verifies every native file. It records rebuilt provenance in
 the shared runtime manifest, with the SHA-256 of each platform's Java wrappers, and installs the first
 platform's wrappers as `libs/ffmpeg-<version>.jar`. Once rebuilt natives are installed, running the
 repacker without a candidate directory fails instead of silently replacing them with the original Maven binaries.

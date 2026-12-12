@@ -4,6 +4,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.tukaani.xz.XZInputStream;
+import org.tukaani.xz.XZOutputStream;
 import org.watermedia.tools.IOTool;
 
 import java.nio.charset.StandardCharsets;
@@ -13,11 +15,13 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -59,7 +63,7 @@ public class RepackToolTest {
                 {},
                 { "libatomic.1.dylib" }, { "libatomic.1.dylib" }, { "libwinpthread-1.dll" } };
         for (int i = 0; i < platforms.length; i++) {
-            Files.writeString(resources.resolve("ffmpeg-" + ARCHIVES[i] + ".zip"), "existing " + ARCHIVES[i]);
+            Files.writeString(resources.resolve("ffmpeg-" + ARCHIVES[i] + ".zip.xz"), "existing " + ARCHIVES[i]);
             final String platform = platforms[i];
             final Path candidate = Files.createDirectory(candidates.resolve(platform));
             final String suffix = gpl ? "-gpl" : "";
@@ -117,7 +121,9 @@ public class RepackToolTest {
     // RUNS THE TOOL ON root WITH THE GIVEN CANDIDATE DIRECTORIES IN A CLEAN JVM OF THE TEST'S RELEASE; A HUNG TOOL DIES AND FAILS
     private static Run repack(final Path root, final Path... candidates) throws Exception {
         final String java = Path.of(System.getProperty("java.home"), "bin", IOTool.platform().startsWith("windows-") ? "java.exe" : "java").toString();
-        final List<String> command = new ArrayList<>(List.of(java, Path.of("tools/RepackFFmpeg.java").toAbsolutePath().toString(), root.toString()));
+        // THE TOOL WRITES XZ WITH THE XZ FOR JAVA JAR THE BUILD ALREADY RESOLVES, AS THE REPACK JOB PASSES IT
+        final String xz = Path.of(XZOutputStream.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
+        final List<String> command = new ArrayList<>(List.of(java, "-cp", xz, Path.of("tools/RepackFFmpeg.java").toAbsolutePath().toString(), root.toString()));
         for (final Path candidate: candidates) command.add(candidate.toString());
         final Path log = root.resolve("process.log");
         final Process process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
@@ -140,7 +146,20 @@ public class RepackToolTest {
 
     private static void assertInstalledArchivesKept(final Path root) throws Exception {
         for (final String archive: ARCHIVES)
-            assertEquals("existing " + archive, Files.readString(root.resolve("src/main/resources/libs/ffmpeg-" + archive + ".zip")), archive + " was replaced");
+            assertEquals("existing " + archive, Files.readString(root.resolve("src/main/resources/libs/ffmpeg-" + archive + ".zip.xz")), archive + " was replaced");
+    }
+
+    // THE ENTRIES OF AN INSTALLED ARCHIVE IN THEIR ORDER WITH THEIR TEXT, READ AS FFmpegBinaries READS THEM; EVERY ONE MUST BE STORED
+    private static Map<String, String> entries(final Path root, final String archive) throws Exception {
+        final var entries = new LinkedHashMap<String, String>();
+        try (final var zip = new ZipInputStream(new XZInputStream(Files.newInputStream(root.resolve("src/main/resources/libs/ffmpeg-" + archive + ".zip.xz"))))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                assertEquals(ZipEntry.STORED, entry.getMethod(), entry.getName() + " is compressed twice");
+                entries.put(entry.getName(), new String(zip.readAllBytes(), StandardCharsets.UTF_8));
+            }
+        }
+        return entries;
     }
 
     // NESTED TYPES
@@ -152,7 +171,10 @@ public class RepackToolTest {
         @Test
         @DisplayName("LGPL candidates produce a complete manifest and version markers")
         void lgplCandidatesProduceCompleteManifestAndMarkers() throws Exception {
-            final Run run = repack(this.directory, candidates(this.directory, false, false, false));
+            final Path candidates = candidates(this.directory, false, false, false);
+            // THE DEFLATE ZIPS OF THE FORMER LAYOUT LEAVE WITH THE INSTALL, OR THE JAR WOULD CARRY BOTH
+            for (final String archive: ARCHIVES) Files.writeString(this.directory.resolve("src/main/resources/libs/ffmpeg-" + archive + ".zip"), "former " + archive);
+            final Run run = repack(this.directory, candidates);
             assertEquals(0, run.exit(), run.log());
             final Properties manifest = load(this.directory.resolve("tools/ffmpeg-manifest.properties"));
             assertEquals("lgpl", manifest.getProperty("variant"));
@@ -166,15 +188,14 @@ public class RepackToolTest {
             for (final String archive: ARCHIVES) {
                 assertEquals(64, manifest.getProperty(archive + ".wrapper.sha256").length(), archive + " wrapper digest");
                 assertFalse(manifest.getProperty(archive + ".source").contains("-gpl"), manifest.getProperty(archive + ".source"));
-                try (final var zip = new ZipFile(this.directory.resolve("src/main/resources/libs/ffmpeg-" + archive + ".zip").toFile())) {
-                    // THE MARKER IS THE LAST ENTRY, SO AN INTERRUPTED EXTRACTION NEVER LOOKS COMPLETE
-                    final var entries = zip.stream().toList();
-                    assertEquals("version.cfg", entries.get(entries.size() - 1).getName(), archive + " ends with its marker");
-                    try (final var input = zip.getInputStream(entries.get(entries.size() - 1))) {
-                        assertEquals(manifest.getProperty("version"), new String(input.readAllBytes(), StandardCharsets.UTF_8));
-                    }
-                }
+                assertEquals("ffmpeg-" + archive + ".zip.xz", manifest.getProperty(archive + ".archive"));
+                // THE MARKER IS THE LAST ENTRY, SO AN INTERRUPTED EXTRACTION NEVER LOOKS COMPLETE
+                final var entries = new ArrayList<>(entries(this.directory, archive).entrySet());
+                assertEquals("version.cfg", entries.get(entries.size() - 1).getKey(), archive + " ends with its marker");
+                assertEquals(manifest.getProperty("version"), entries.get(entries.size() - 1).getValue());
+                assertFalse(Files.exists(this.directory.resolve("src/main/resources/libs/ffmpeg-" + archive + ".zip")), archive + " kept its former ZIP");
             }
+            assertEquals("XZ", manifest.getProperty("compression"));
         }
 
         @Test
@@ -187,13 +208,10 @@ public class RepackToolTest {
             assertEquals("gpl", manifest.getProperty("variant"));
             assertEquals("GPL-3.0-or-later", manifest.getProperty("license"));
             for (final String archive: ARCHIVES) {
-                try (final var zip = new ZipFile(this.directory.resolve("src/main/resources/libs/ffmpeg-" + archive + ".zip").toFile())) {
-                    // SIX COMPONENTS WITH THEIR JNI LIBRARIES AND THE MARKER; A GPL CANDIDATE CARRIES NO SUPPORT LIBRARIES
-                    assertEquals(13, zip.size(), archive + " entries");
-                    try (final var input = zip.getInputStream(zip.getEntry("version.cfg"))) {
-                        assertEquals("9.0-custom-1.5.14", new String(input.readAllBytes(), StandardCharsets.UTF_8));
-                    }
-                }
+                // SIX COMPONENTS WITH THEIR JNI LIBRARIES AND THE MARKER; A GPL CANDIDATE CARRIES NO SUPPORT LIBRARIES
+                final var entries = entries(this.directory, archive);
+                assertEquals(13, entries.size(), archive + " entries");
+                assertEquals("9.0-custom-1.5.14", entries.get("version.cfg"));
             }
         }
 
@@ -270,7 +288,7 @@ public class RepackToolTest {
             final Run run = repack(this.directory, candidates(this.directory, true, false, false));
             assertNotEquals(0, run.exit(), run.log());
             // THE FIRST FOUR PLATFORMS STAGED THEIR PACKAGES BEFORE THE LAST RECORD FAILED
-            assertTrue(run.log().contains("ffmpeg-macos-arm64.zip:"), run.log());
+            assertTrue(run.log().contains("ffmpeg-macos-arm64.zip.xz:"), run.log());
             assertTrue(run.log().contains("Candidate version or native verification record does not match"), run.log());
             assertInstalledArchivesKept(this.directory);
             assertFalse(Files.exists(this.directory.resolve("tools/ffmpeg-manifest.properties")), "the tool wrote a manifest");
