@@ -28,7 +28,6 @@ public final class VerifyFFmpeg {
         if (!version.equals(args[0])) throw new IllegalStateException("Unexpected FFmpeg version: " + version);
         avcodec.avcodec_version();
         avformat.avformat_version();
-        avdevice.avdevice_version();
         avfilter.avfilter_version();
         swscale.swscale_version();
         swresample.swresample_version();
@@ -50,14 +49,47 @@ public final class VerifyFFmpeg {
         final var kvazaar = avcodec.avcodec_find_encoder_by_name("libkvazaar");
         if (kvazaar == null || kvazaar.isNull()) throw new IllegalStateException("FFmpeg lacks the libkvazaar encoder");
 
+        // THE SOFTWARE CODECS WATERMEDIA PICKS BY NAME (FFDecoder AND FFEncoder) AND THE png AND mjpeg DECODERS OF VIDEO STREAMS AND COVER ART
+        for (final String name: new String[] { "libdav1d", "png", "mjpeg" }) {
+            final var decoder = avcodec.avcodec_find_decoder_by_name(name);
+            if (decoder == null || decoder.isNull()) throw new IllegalStateException("FFmpeg lacks the " + name + " decoder");
+        }
+        for (final String name: new String[] { "libopenh264", "libsvtav1", "libvpx", "libvpx-vp9", "prores_ks", "pcm_s16le", "libopus", "aac", "libmp3lame", "flac" }) {
+            final var encoder = avcodec.avcodec_find_encoder_by_name(name);
+            if (encoder == null || encoder.isNull()) throw new IllegalStateException("FFmpeg lacks the " + name + " encoder");
+        }
+        // WHAT THE RECIPE DROPS: libaom, THE SPEECH, PICTURE AND TEXT LIBRARIES, THE PICTURE FORMATS WATERMEDIA HANDLES ITSELF AND THE
+        // LIBRARY DECODERS THE NATIVE ONES SHADOW
+        for (final String name: new String[] { "libaom-av1", "libvpx", "libvpx-vp9", "libopenh264", "libopus", "libspeex", "libopencore_amrnb",
+                "libopencore_amrwb", "apng", "gif", "webp", "webp_anim", "pam", "pbm", "pgm", "pgmyuv", "ppm" }) {
+            final var decoder = avcodec.avcodec_find_decoder_by_name(name);
+            if (decoder != null && !decoder.isNull()) throw new IllegalStateException("FFmpeg still has the " + name + " decoder");
+        }
+        for (final String name: new String[] { "libaom-av1", "libspeex", "libopencore_amrnb", "libvo_amrwbenc", "libwebp", "libwebp_anim",
+                "apng", "gif", "png", "mjpeg", "pam", "pbm", "pgm", "pgmyuv", "ppm" }) {
+            final var encoder = avcodec.avcodec_find_encoder_by_name(name);
+            if (encoder != null && !encoder.isNull()) throw new IllegalStateException("FFmpeg still has the " + name + " encoder");
+        }
+        for (final String name: new String[] { "drawtext", "zscale" }) {
+            final var filter = avfilter.avfilter_get_by_name(name);
+            if (filter != null && !filter.isNull()) throw new IllegalStateException("FFmpeg still has the " + name + " filter");
+        }
+        for (final String name: new String[] { "apng", "gif", "webp_anim", "png_pipe", "jpeg_pipe", "gif_pipe", "webp_pipe", "svg_pipe", "pam_pipe",
+                "pbm_pipe", "pgm_pipe", "pgmyuv_pipe", "ppm_pipe" }) {
+            final var demuxer = avformat.av_find_input_format(name);
+            if (demuxer != null && !demuxer.isNull()) throw new IllegalStateException("FFmpeg still has the " + name + " demuxer");
+        }
+        for (final String name: new String[] { "apng", "gif", "webp" }) {
+            final var muxer = avformat.av_guess_format(name, null, null);
+            if (muxer != null && !muxer.isNull()) throw new IllegalStateException("FFmpeg still has the " + name + " muxer");
+        }
+
         // EVERY COMPONENT DECLARES THE SAME LICENSE AND A BUILD CONFIGURATION; A NAMED RECIPE ALSO PINS ITS LICENSE FLAGS
         final String[] licenses = {avutil.avutil_license().getString(), avcodec.avcodec_license().getString(),
-                avformat.avformat_license().getString(), avdevice.avdevice_license().getString(),
-                avfilter.avfilter_license().getString(), swscale.swscale_license().getString(),
+                avformat.avformat_license().getString(), avfilter.avfilter_license().getString(), swscale.swscale_license().getString(),
                 swresample.swresample_license().getString()};
         final String[] configurations = {avutil.avutil_configuration().getString(), avcodec.avcodec_configuration().getString(),
-                avformat.avformat_configuration().getString(), avdevice.avdevice_configuration().getString(),
-                avfilter.avfilter_configuration().getString(), swscale.swscale_configuration().getString(),
+                avformat.avformat_configuration().getString(), avfilter.avfilter_configuration().getString(), swscale.swscale_configuration().getString(),
                 swresample.swresample_configuration().getString()};
         for (int i = 0; i < licenses.length; i++) {
             if (licenses[i] == null || licenses[i].isBlank() || !licenses[0].equals(licenses[i]))
@@ -90,18 +122,25 @@ public final class VerifyFFmpeg {
                 throw new IllegalStateException("FFmpeg license or x264/x265 encoders do not match the " + expectedVariant + " recipe");
         }
 
-        // libavformat MUST EMBED THE PINNED libxml2 (ENCODED AS MAJOR*10000+MINOR*100+PATCH, NEVER 2.9.12) AND OpenSSL VERSIONS
+        // libavformat MUST EMBED THE PINNED libxml2 (ENCODED AS MAJOR*10000+MINOR*100+PATCH, NEVER 2.9.12) AND OpenSSL VERSIONS,
+        // AND libavutil NO libcrypto OF ITS OWN (THE OpenSSL NAME OF ITS PROVIDERS)
         final String[] xml = args[1].split("\\.");
         final String expected = Integer.toString(Integer.parseInt(xml[0]) * 10000 + Integer.parseInt(xml[1]) * 100 + Integer.parseInt(xml[2]));
         try (final var archive = new ZipFile(args[3])) {
-            final var files = archive.stream().filter(entry -> entry.getName().substring(entry.getName().lastIndexOf('/') + 1)
-                    .matches("(?:lib)?avformat[.-].*(?:dll|dylib|so\\.\\d+)")).toList();
-            if (files.size() != 1) throw new IllegalStateException("Expected exactly one libavformat shared library");
-            try (final var input = archive.getInputStream(files.get(0))) {
-                final String bytes = new String(input.readAllBytes(), StandardCharsets.ISO_8859_1);
-                if (!bytes.contains("\0" + expected + "\0") || bytes.contains("\0" + "20912" + "\0"))
-                    throw new IllegalStateException("libavformat does not identify the patched libxml2 version");
-                if (!bytes.contains("OpenSSL " + args[2] + " ")) throw new IllegalStateException("libavformat does not identify the patched OpenSSL version");
+            for (final String component: new String[] { "avformat", "avutil" }) {
+                final var files = archive.stream().filter(entry -> entry.getName().substring(entry.getName().lastIndexOf('/') + 1)
+                        .matches("(?:lib)?" + component + "[.-].*(?:dll|dylib|so\\.\\d+)")).toList();
+                if (files.size() != 1) throw new IllegalStateException("Expected exactly one lib" + component + " shared library");
+                try (final var input = archive.getInputStream(files.get(0))) {
+                    final String bytes = new String(input.readAllBytes(), StandardCharsets.ISO_8859_1);
+                    if (component.equals("avutil")) {
+                        if (bytes.contains("OpenSSL")) throw new IllegalStateException("libavutil links a libcrypto of its own");
+                        continue;
+                    }
+                    if (!bytes.contains("\0" + expected + "\0") || bytes.contains("\0" + "20912" + "\0"))
+                        throw new IllegalStateException("libavformat does not identify the patched libxml2 version");
+                    if (!bytes.contains("OpenSSL " + args[2] + " ")) throw new IllegalStateException("libavformat does not identify the patched OpenSSL version");
+                }
             }
         }
 
@@ -164,6 +203,6 @@ public final class VerifyFFmpeg {
             }
         }
         System.out.println("Verified FFmpeg " + version + " (" + licenses[0] + "), libxml2 " + args[1]
-                + ", OpenSSL " + args[2] + ", seven JNI components, the Vulkan bindings, " + String.join(", ", filters) + ", libkvazaar, DASH, malformed XML and MPEG stream-count boundaries");
+                + ", OpenSSL " + args[2] + " (once), six JNI components, the Vulkan bindings, " + String.join(", ", filters) + ", libkvazaar, libdav1d, the trimmed codecs, DASH, malformed XML and MPEG stream-count boundaries");
     }
 }

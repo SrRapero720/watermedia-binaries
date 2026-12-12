@@ -72,6 +72,8 @@ public final class RepackFFmpeg {
         metadata.put("openssl_sha256", "openssl.sha256");
         metadata.put("vulkan_headers_version", "vulkan.headers.version");
         metadata.put("vulkan_headers_sha256", "vulkan.headers.sha256");
+        metadata.put("dav1d_version", "dav1d.version");
+        metadata.put("dav1d_sha256", "dav1d.sha256");
         metadata.put("ffmpeg_headers_patch_sha256", "headers.patch.sha256");
         metadata.put("ffmpeg_keepalive_patch_sha256", "keepalive.patch.sha256");
         for (final var entry: metadata.entrySet()) {
@@ -98,8 +100,8 @@ public final class RepackFFmpeg {
             final String name = record.getProperty("archive", "");
             final String verification = record.getProperty("verification", "");
             final Set<String> checks = new HashSet<>(List.of(verification.split(",", -1)));
-            final Set<String> requiredChecks = Set.of("JNI-wrappers", "vulkan-bindings", "vulkan-filters", "libkvazaar", "DASH", "recursive-entities",
-                    "imports-closure", "clean-environment", "TLS", "HTTP-headers");
+            final Set<String> requiredChecks = Set.of("JNI-wrappers", "vulkan-bindings", "vulkan-filters", "libkvazaar", "libdav1d", "trimmed-codecs",
+                    "single-libcrypto", "DASH", "recursive-entities", "imports-closure", "clean-environment", "TLS", "HTTP-headers");
             if (!version.equals(record.getProperty("version")) || !platform.getValue().equals(record.getProperty("platform"))
                         || !name.matches(Pattern.quote(base) + "(?:-[A-Za-z0-9_+.-]+)?\\.jar")
                         || !variant.equals(record.getProperty("variant"))
@@ -143,9 +145,11 @@ public final class RepackFFmpeg {
                     if (!file.matches("(?s).*(?:\\.dll|\\.dylib|\\.so(?:\\.\\d+)*)")) continue;
                     if (!file.matches("[a-zA-Z0-9_+.-]+(?:\\.dll|\\.dylib|\\.so(?:\\.\\d+)*)"))
                         throw new IOException("Native library name cannot be represented safely in the flat manifest: " + file);
+                    // RebuildFFmpeg TAKES libavdevice AND ALSA OUT OF THE CANDIDATE: WATERMEDIA NEVER LOADS THEM
+                    if (file.matches("(?:lib)?(?:jni)?avdevice[.-].*|libasound\\..*")) throw new IOException("Native that never ships: " + file);
                     if (libraries.put(file, entry) != null) throw new IOException("Duplicate native: " + file);
                 }
-                for (final String component: new String[]{"avcodec", "avdevice", "avfilter", "avformat", "avutil", "swresample", "swscale"}) {
+                for (final String component: new String[]{"avcodec", "avfilter", "avformat", "avutil", "swresample", "swscale"}) {
                     final boolean nativePresent = libraries.keySet().stream().anyMatch(file -> file.matches("(?:lib)?" + component + "[.-].*"));
                     final boolean jniPresent = libraries.keySet().stream().anyMatch(file -> file.matches("(?:lib)?jni" + component + "\\..*"));
                     if (!nativePresent || !jniPresent) throw new IOException("Missing native or JNI component: " + component);

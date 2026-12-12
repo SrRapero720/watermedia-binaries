@@ -69,11 +69,6 @@ jobs:
         shell: pwsh
         run: ./tools/SetupNativeTools.ps1 -Platform '${{ matrix.platform }}'
 
-      - name: Prepare the Raspberry Pi userland
-        if: matrix.platform == 'linux-arm64'
-        shell: pwsh
-        run: ./tools/SetupLinuxNative.ps1
-
       # THE WORKSPACE PATH (D:\a\watermedia-binaries\watermedia-binaries\) PUTS SHADERC'S DEEPEST OBJECTS PAST MAX_PATH. A subst DRIVE
       # OR A JUNCTION IS NO WAY OUT: PYTHON RESOLVES THEM BACK TO THE WORKSPACE AND MESON MIXES BOTH ROOTS (harfbuzz, run 46219205569)
       - name: Rebuild and verify native classifier

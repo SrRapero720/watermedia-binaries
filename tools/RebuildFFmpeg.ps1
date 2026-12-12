@@ -17,6 +17,7 @@ $sourceCommit = $properties.ffmpeg_source_commit
 $xmlVersion = $properties.libxml2_version
 $sslVersion = $properties.openssl_version
 $vulkanVersion = $properties.vulkan_headers_version
+$dav1dVersion = $properties.dav1d_version
 $variant = $properties.ffmpeg_variant
 $extension = if ($variant -ceq 'gpl') { '-gpl' } else { '' }
 $buildPlatform = "$Platform$extension"
@@ -25,7 +26,7 @@ if ($properties.ffmpeg_headers_patch_sha256 -notmatch '^[a-f0-9]{64}$' -or (Get-
 $keepalivePatch = Join-Path $PSScriptRoot 'ffmpeg-http-keepalive.patch'
 if ($properties.ffmpeg_keepalive_patch_sha256 -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $keepalivePatch -Algorithm SHA256).Hash -ine $properties.ffmpeg_keepalive_patch_sha256) { throw 'Native HTTP keep-alive patch SHA-256 mismatch' }
 $repository = $properties.ffmpeg_source_repository
-if ($repository -cnotmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -or $revision -notmatch '^[a-f0-9]{40}$' -or $sourceCommit -notmatch '^[a-f0-9]{40}$' -or $xmlVersion -notmatch '^\d+\.\d+\.\d+$' -or $sslVersion -notmatch '^\d+\.\d+\.\d+$' -or $vulkanVersion -notmatch '^\d+\.\d+\.\d+$' -or $variant -cnotin @('lgpl', 'gpl') -or [string]::IsNullOrWhiteSpace($properties.ffmpeg_license)) {
+if ($repository -cnotmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -or $revision -notmatch '^[a-f0-9]{40}$' -or $sourceCommit -notmatch '^[a-f0-9]{40}$' -or $xmlVersion -notmatch '^\d+\.\d+\.\d+$' -or $sslVersion -notmatch '^\d+\.\d+\.\d+$' -or $vulkanVersion -notmatch '^\d+\.\d+\.\d+$' -or $dav1dVersion -notmatch '^\d+\.\d+\.\d+$' -or $variant -cnotin @('lgpl', 'gpl') -or [string]::IsNullOrWhiteSpace($properties.ffmpeg_license)) {
     throw 'Native source repository and revisions, build variant and license metadata must be declared in gradle.properties'
 }
 $work = Join-Path $root 'build/nr'
@@ -41,12 +42,14 @@ $vulkanArchive = Join-Path $work "Vulkan-Headers-$vulkanVersion.zip"
 $vulkanUrl = "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v$vulkanVersion.zip"
 $ffmpegVersion = $properties.ffmpeg_version.Split('-')[0]
 $ffmpegArchive = Join-Path $work "ffmpeg-$ffmpegVersion.tar.bz2"
+$dav1dArchive = Join-Path $work "dav1d-$dav1dVersion.tar.xz"
 foreach ($download in @(
     @{ Url = $sourceUrl; Path = $sourceArchive; Hash = $properties.ffmpeg_source_sha256 },
     @{ Url = $xmlUrl; Path = $xmlArchive; Hash = $properties.libxml2_sha256 },
     @{ Url = $sslUrl; Path = $sslArchive; Hash = $properties.openssl_sha256 },
     @{ Url = $vulkanUrl; Path = $vulkanArchive; Hash = $properties.vulkan_headers_sha256 },
-    @{ Url = "https://ffmpeg.org/releases/ffmpeg-$ffmpegVersion.tar.bz2"; Path = $ffmpegArchive; Hash = $properties.ffmpeg_sha256 }
+    @{ Url = "https://ffmpeg.org/releases/ffmpeg-$ffmpegVersion.tar.bz2"; Path = $ffmpegArchive; Hash = $properties.ffmpeg_sha256 },
+    @{ Url = "https://downloads.videolan.org/pub/videolan/dav1d/$dav1dVersion/dav1d-$dav1dVersion.tar.xz"; Path = $dav1dArchive; Hash = $properties.dav1d_sha256 }
 )) {
     # SERVERS RESET CONNECTIONS NOW AND THEN (ffmpeg.org ABOVE ALL); SPACED RETRIES KEEP ONE HICCUP FROM FAILING A MULTI-HOUR BUILD
     for ($attempt = 1; !(Test-Path -LiteralPath $download.Path); $attempt++) {
@@ -160,6 +163,7 @@ if ($variant -ceq 'lgpl') {
     throw 'GPL recipe lost its codec configuration or nonfree exclusion'
 }
 if (!$recipe.Contains("FFMPEG_VERSION=$ffmpegVersion")) { throw 'Source FFmpeg version disagrees with the Java wrappers' }
+if (!$recipe.Contains("DAV1D_VERSION=$dav1dVersion")) { throw 'Source dav1d version disagrees with the pinned archive' }
 if ([regex]::Matches($recipe, [regex]::Escape('patch -Np1 -d ffmpeg-$FFMPEG_VERSION < ../../ffmpeg-tls.patch')).Count -ne 1) { throw 'The native recipe must apply the TLS patch exactly once' }
 if ([regex]::Matches($recipe, [regex]::Escape('patch -Np1 -d ffmpeg-$FFMPEG_VERSION < ../../ffmpeg-headers.patch')).Count -ne 1) { throw 'The native recipe must apply the HTTP headers patch exactly once' }
 if ([regex]::Matches($recipe, [regex]::Escape('patch -Np1 -d ffmpeg-$FFMPEG_VERSION < ../../ffmpeg-http-keepalive.patch')).Count -ne 1) { throw 'The native recipe must apply the HTTP keep-alive patch exactly once' }
@@ -236,11 +240,13 @@ Copy-Item -LiteralPath $xmlArchive -Destination (Join-Path $cache "libxml2-$xmlV
 Copy-Item -LiteralPath $sslArchive -Destination (Join-Path $cache "openssl-$sslVersion.tar.gz") -Force
 # THE RECIPE'S OWN curl HAS NO RETRY; A CACHED TARBALL SKIPS IT
 Copy-Item -LiteralPath $ffmpegArchive -Destination (Join-Path $cache "ffmpeg-$ffmpegVersion.tar.bz2") -Force
+Copy-Item -LiteralPath $dav1dArchive -Destination (Join-Path $cache "dav1d-$dav1dVersion.tar.xz") -Force
 Write-Output "Prepared $Platform sources: $source"
 Write-Output "Verified libxml2 $xmlVersion SHA-256: $($properties.libxml2_sha256)"
 Write-Output "Verified OpenSSL $sslVersion SHA-256: $($properties.openssl_sha256)"
 Write-Output "Verified FFmpeg $ffmpegVersion SHA-256: $($properties.ffmpeg_sha256)"
 Write-Output "Verified Vulkan headers $vulkanVersion SHA-256: $($properties.vulkan_headers_sha256)"
+Write-Output "Verified dav1d $dav1dVersion SHA-256: $($properties.dav1d_sha256)"
 Write-Output "Verified $variant recipe and JavaCPP $javaVersion Maven profile"
 Write-Output "Verified HTTP headers patch SHA-256: $($properties.ffmpeg_headers_patch_sha256)"
 Write-Output "Verified HTTP keep-alive patch SHA-256: $($properties.ffmpeg_keepalive_patch_sha256)"
@@ -278,10 +284,7 @@ if (!$VerifyOnly) {
     $vulkanHeaders = [IO.Path]::GetFullPath((Join-Path $work "Vulkan-Headers-$vulkanVersion/include"))
     $env:CPATH = if ($env:CPATH) { $vulkanHeaders + [IO.Path]::PathSeparator + $env:CPATH } else { $vulkanHeaders }
     $nativeOptions = @()
-    if ($Platform -eq 'linux-arm64') {
-        if (!$env:USERLAND_PATH -or !(Test-Path -LiteralPath (Join-Path $env:USERLAND_PATH 'build/lib'))) { throw 'Prepared Raspberry Pi userland is required for the ARM64 preset' }
-        $nativeOptions += "-Djava.library.path=$($env:USERLAND_PATH)/build/lib"
-    } elseif ($Platform -eq 'linux-x86_64') {
+    if ($Platform -eq 'linux-x86_64') {
         $multiarch = (& gcc -print-multiarch).Trim()
         if ($LASTEXITCODE -ne 0 -or $multiarch -cne 'x86_64-linux-gnu') { throw 'Unexpected Linux x64 compiler multiarch target' }
         $libraryDirectories = @(@("/usr/$multiarch/lib", "/usr/lib/$multiarch") | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
@@ -364,6 +367,8 @@ $packaged = Join-Path $smoke ([Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($packaged) | Out-Null
 $nativeFiles = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
 $prefix = "org/bytedeco/ffmpeg/$buildPlatform/"
+# WATERMEDIA NEVER LOADS libavdevice, SO IT LEAVES THE CANDIDATE WITH ALSA, WHICH ONLY libavdevice IMPORTS
+$unshipped = [Collections.Generic.List[string]]::new()
 $archive = [IO.Compression.ZipFile]::OpenRead($jar)
 try {
     foreach ($entry in $archive.Entries) {
@@ -371,12 +376,20 @@ try {
         $name = $entry.FullName.Substring($prefix.Length)
         if ($name -notmatch '\.(dll|dylib|so(?:\.\d+)*)$') { continue }
         if ($name -notmatch '^[a-zA-Z0-9_+.-]+\.(dll|dylib|so(?:\.\d+)*)$' -or $nativeFiles.ContainsKey($name)) { throw "Invalid native archive entry: $name" }
+        if ($name -match '^(lib)?(jni)?avdevice[.-]|^libasound\.so') {
+            $unshipped.Add($entry.FullName)
+            continue
+        }
         $destination = Join-Path $packaged $name
         [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destination, $false)
         $nativeFiles.Add($name, $destination)
     }
 } finally { $archive.Dispose() }
-foreach ($componentName in @('avcodec', 'avdevice', 'avfilter', 'avformat', 'avutil', 'swscale', 'swresample')) {
+if ($unshipped.Count -gt 0) {
+    $archive = [IO.Compression.ZipFile]::Open($jar, [IO.Compression.ZipArchiveMode]::Update)
+    try { foreach ($name in $unshipped) { $archive.GetEntry($name).Delete() } } finally { $archive.Dispose() }
+}
+foreach ($componentName in @('avcodec', 'avfilter', 'avformat', 'avutil', 'swscale', 'swresample')) {
     $shared = @($nativeFiles.Keys | Where-Object { $_ -match "^(lib)?$componentName[.-]" })
     $jni = @($nativeFiles.Keys | Where-Object { $_ -match "^(lib)?jni$componentName\." })
     if ($shared.Count -ne 1 -or $jni.Count -ne 1) { throw "Native archive needs exactly one shared library and JNI bridge for $componentName" }
@@ -392,7 +405,7 @@ foreach ($file in $nativeFiles.GetEnumerator()) {
         $details = & readelf -d $file.Value
         if ($LASTEXITCODE -ne 0) { throw "Cannot inspect native ELF imports: $($file.Key)" }
         $dependencies = @($details | Select-String '\(NEEDED\).*\[(.+)\]' | ForEach-Object { $_.Matches[0].Groups[1].Value })
-        $system = '^(ld-linux[^/]*\.so(?:\.\d+)*|lib(c|m|mvec|dl|pthread|rt|resolv|util|gcc_s|stdc\+\+)\.so(?:\.\d+)*|libudev\.so\.1|libpulse\.so\.0|libxcb\.so\.1|libxcb-shm\.so\.0|libasound\.so\.2|libva\.so\.2|libva-drm\.so\.2|libdrm\.so\.2)$'
+        $system = '^(ld-linux[^/]*\.so(?:\.\d+)*|lib(c|m|mvec|dl|pthread|rt|resolv|util|gcc_s|stdc\+\+)\.so(?:\.\d+)*|libudev\.so\.1|libva\.so\.2|libva-drm\.so\.2|libdrm\.so\.2)$'
     } else {
         $details = & otool -L $file.Value
         if ($LASTEXITCODE -ne 0) { throw "Cannot inspect native Mach-O imports: $($file.Key)" }
@@ -507,10 +520,12 @@ $lines = @(
     "openssl.sha256=$($properties.openssl_sha256)",
     "vulkan.headers.version=$vulkanVersion",
     "vulkan.headers.sha256=$($properties.vulkan_headers_sha256)",
+    "dav1d.version=$dav1dVersion",
+    "dav1d.sha256=$($properties.dav1d_sha256)",
     "headers.patch.sha256=$($properties.ffmpeg_headers_patch_sha256)",
     "keepalive.patch.sha256=$($properties.ffmpeg_keepalive_patch_sha256)",
     "recipe.sha256=$((Get-FileHash -LiteralPath (Join-Path $source 'ffmpeg/cppbuild.sh') -Algorithm SHA256).Hash.ToLowerInvariant())",
-    "verification=JNI-wrappers,vulkan-bindings,vulkan-filters,libkvazaar,DASH,recursive-entities,libxml2-version,openssl-version,imports-closure,clean-environment,TLS,HTTP-headers,$(if ($variant -ceq 'gpl') { 'GPL,libx264,libx265' } else { 'LGPL,no-x264,no-x265' })",
+    "verification=JNI-wrappers,vulkan-bindings,vulkan-filters,libkvazaar,libdav1d,trimmed-codecs,single-libcrypto,DASH,recursive-entities,libxml2-version,openssl-version,imports-closure,clean-environment,TLS,HTTP-headers,$(if ($variant -ceq 'gpl') { 'GPL,libx264,libx265' } else { 'LGPL,no-x264,no-x265' })",
     "archive=$classifier",
     "archive.sha256=$((Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash.ToLowerInvariant())",
     "wrapper=$wrapperName",

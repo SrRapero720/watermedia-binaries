@@ -10,6 +10,11 @@ can decode on its own Vulkan device, and carries the upstream export fix for dec
 The fork's recipe also builds shaderc and libplacebo statically, so FFmpeg compiles its Vulkan shaders with that
 `glslc` and links the `libplacebo` filter, adds the AMF headers (Windows and Linux x64) and the D3D12 video processor
 header (Windows) for the AMF and D3D12 filters, and links the Kvazaar HEVC encoder statically on every platform.
+On the five desktop platforms it decodes AV1 with dav1d instead of libaom (`dav1d_version` and `dav1d_sha256` pin the
+release archive) and leaves out speex, OpenCORE AMR, VisualOn AMR-WB, libwebp, FreeType, HarfBuzz and zimg. It also
+disables the PNG, APNG, GIF, JPEG, WebP and Netpbm components that WaterMedia replaces, apart from the `png` and `mjpeg`
+decoders of video streams and cover art, drops the libvpx, OpenH264 and Opus decoders that the native ones shadow, and
+keeps the OpenSSL fallback of `av_random_bytes()` from linking a second libcrypto into libavutil.
 The commit, source archive hash and native dependency versions are pinned in `gradle.properties`.
 The master preset declares `1.5.15-SNAPSHOT`, whose JavaCPP only bumps the version of the `1.5.14` release, so the
 script sets the presets parent to the JavaCPP version of `ffmpeg_version`: Maven resolves the JavaCPP `1.5.14` release
@@ -85,18 +90,19 @@ with its static codec dependencies, parse its headers, then compile all seven JN
 pinned Vulkan-Headers release (`vulkan_headers_version`, the Vulkan SDK release of the upstream preset builds) and puts
 its `include` directory first on `CPATH`, so FFmpeg's configure and the JNI build of `jniavutil`
 (`hwcontext_vulkan.h`) use the same headers on every host without Vulkan packages; FFmpeg loads the Vulkan
-loader at runtime, so nothing links against it. The linux-arm64 job additionally builds the Raspberry Pi
-userland the preset loads there.
+loader at runtime, so nothing links against it. The candidate then loses libavdevice, its JNI bridge and ALSA,
+which only libavdevice imports: WaterMedia never loads them.
 On macOS, the GCC library directory is passed directly to Maven so JavaCPP packages `libatomic`.
 The macOS Maven profile reserves Mach-O header space with `-headerpad_max_install_names` before
 portable install names and signatures are written. Linux x64 passes the verified compiler multiarch
 library directories to JavaCPP so VA, VA-DRM and DRM are included in the archive.
 
 Before a candidate is exported, the script generates a local H.264 DASH fixture and launches a fresh
-Java process using the Java wrappers of the same Maven build. It must load all seven JNI
+Java process using the Java wrappers of the same Maven build. It must load all six JNI
 components, link the Vulkan bindings of libavutil, find the `scale_vulkan` and `libplacebo` filters (plus `scale_d3d12`
 and `vpp_amf` on Windows and `vpp_amf` on Linux x64, which configure drops silently when their tools or headers are
-missing) and the `libkvazaar` encoder, confirm the selected recipe's actual licenses, flags and encoders, identify
+missing), the `libkvazaar` encoder, the `libdav1d`, `png` and `mjpeg` decoders and the encoders WaterMedia picks by name,
+find none of the dropped codecs, filters and formats, find no OpenSSL inside libavutil, confirm the selected recipe's actual licenses, flags and encoders, identify
 the expected embedded libxml2 and OpenSSL versions, encode the fixture with OpenH264 for LGPL or x264 for GPL, parse the DASH
 fixture and reject a recursive-entity manifest. This process receives only the packaged native
 directory, JDK and operating-system paths; compiler directories and inherited Java options are removed.
@@ -118,14 +124,13 @@ Local manifest fixtures explicitly allow network protocols for these checks; pro
 restrictions remain unchanged. Proxy settings are removed from the loopback verification processes.
 
 The Linux runtime contract matches the original classifiers: glibc and C/C++ runtimes, udev,
-PulseAudio, XCB, ALSA, VA-API and DRM may come from the operating system. Some are already packaged by
+VA-API and DRM may come from the operating system. Some are already packaged by
 the preset, depending on architecture. These device and display libraries are distinct from the
 statically linked codec, XML and TLS libraries. A minimal Linux container still needs those system
 packages; dependencies outside the declared set are rejected.
 
-Each classifier must also preserve the original packaged inventory: seven FFmpeg libraries and seven
-JNI bridges, plus VA/VA-DRM/DRM on Linux x64, ALSA/Broadcom/VCOS/VCHIQ on Linux ARM64, `libatomic` on
-macOS or `libwinpthread` on Windows. A system installation cannot hide a missing packaged dependency.
+Each classifier must also preserve the packaged inventory: six FFmpeg libraries and six JNI bridges
+(libavdevice never ships), plus VA/VA-DRM/DRM on Linux x64, `libatomic` on macOS or `libwinpthread` on Windows. A system installation cannot hide a missing packaged dependency.
 
 Candidate JARs and their provenance are placed under `build/rebuilt/<platform>`. The workflow uploads
 only successfully verified candidates and never creates branches, commits, releases or publications.

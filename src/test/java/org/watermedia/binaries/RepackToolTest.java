@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.watermedia.tools.IOTool;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -55,7 +56,7 @@ public class RepackToolTest {
         final Path candidates = Files.createDirectory(directory.resolve("candidates"));
         final String[] platforms = { "linux-x86_64", "linux-arm64", "macosx-x86_64", "macosx-arm64", "windows-x86_64" };
         final String[][] support = { { "libva.so.2", "libva-drm.so.2", "libdrm.so.2" },
-                { "libasound.so.2", "libbcm_host.so", "libvchiq_arm.so", "libvcos.so" },
+                {},
                 { "libatomic.1.dylib" }, { "libatomic.1.dylib" }, { "libwinpthread-1.dll" } };
         for (int i = 0; i < platforms.length; i++) {
             Files.writeString(resources.resolve("ffmpeg-" + ARCHIVES[i] + ".zip"), "existing " + ARCHIVES[i]);
@@ -66,7 +67,7 @@ public class RepackToolTest {
             final Path jar = candidate.resolve(name);
             final String extension = platform.startsWith("windows-") ? ".dll" : platform.startsWith("macosx-") ? ".dylib" : ".so";
             final List<String> libraries = new ArrayList<>();
-            for (final String component: new String[] { "avcodec", "avdevice", "avfilter", "avformat", "avutil", "swresample", "swscale" }) {
+            for (final String component: new String[] { "avcodec", "avfilter", "avformat", "avutil", "swresample", "swscale" }) {
                 libraries.add("lib" + component + extension);
                 libraries.add("libjni" + component + extension);
             }
@@ -100,12 +101,14 @@ public class RepackToolTest {
             record.setProperty("openssl.sha256", properties.getProperty("openssl_sha256"));
             record.setProperty("vulkan.headers.version", properties.getProperty("vulkan_headers_version"));
             record.setProperty("vulkan.headers.sha256", properties.getProperty("vulkan_headers_sha256"));
+            record.setProperty("dav1d.version", properties.getProperty("dav1d_version"));
+            record.setProperty("dav1d.sha256", properties.getProperty("dav1d_sha256"));
             if (!gpl) record.setProperty("headers.patch.sha256", properties.getProperty("ffmpeg_headers_patch_sha256"));
             if (!gpl) record.setProperty("keepalive.patch.sha256", properties.getProperty("ffmpeg_keepalive_patch_sha256"));
             record.setProperty("recipe.sha256", "0".repeat(64));
             record.setProperty("verification", invalidFinal && i == platforms.length - 1 ? "missing-TLS"
-                    : gpl ? "JNI-wrappers,vulkan-bindings,vulkan-filters,libkvazaar,DASH,recursive-entities,imports-closure,clean-environment,TLS,HTTP-headers,GPL,libx264"
-                    : "JNI-wrappers,vulkan-bindings,vulkan-filters,libkvazaar,DASH,recursive-entities,libxml2-version,openssl-version,imports-closure,clean-environment,TLS,HTTP-headers,LGPL,no-x264,no-x265");
+                    : gpl ? "JNI-wrappers,vulkan-bindings,vulkan-filters,libkvazaar,libdav1d,trimmed-codecs,single-libcrypto,DASH,recursive-entities,imports-closure,clean-environment,TLS,HTTP-headers,GPL,libx264"
+                    : "JNI-wrappers,vulkan-bindings,vulkan-filters,libkvazaar,libdav1d,trimmed-codecs,single-libcrypto,DASH,recursive-entities,libxml2-version,openssl-version,imports-closure,clean-environment,TLS,HTTP-headers,LGPL,no-x264,no-x265");
             try (final var output = Files.newOutputStream(candidate.resolve("build.properties"))) { record.store(output, null); }
         }
         return candidates;
@@ -185,8 +188,8 @@ public class RepackToolTest {
             assertEquals("GPL-3.0-or-later", manifest.getProperty("license"));
             for (final String archive: ARCHIVES) {
                 try (final var zip = new ZipFile(this.directory.resolve("src/main/resources/libs/ffmpeg-" + archive + ".zip").toFile())) {
-                    // SEVEN COMPONENTS WITH THEIR JNI LIBRARIES AND THE MARKER; A GPL CANDIDATE CARRIES NO SUPPORT LIBRARIES
-                    assertEquals(15, zip.size(), archive + " entries");
+                    // SIX COMPONENTS WITH THEIR JNI LIBRARIES AND THE MARKER; A GPL CANDIDATE CARRIES NO SUPPORT LIBRARIES
+                    assertEquals(13, zip.size(), archive + " entries");
                     try (final var input = zip.getInputStream(zip.getEntry("version.cfg"))) {
                         assertEquals("9.0-custom-1.5.14", new String(input.readAllBytes(), StandardCharsets.UTF_8));
                     }
@@ -202,7 +205,7 @@ public class RepackToolTest {
             final Properties properties = load(configuration);
             for (final String key: new String[] { "ffmpeg_source_ref", "ffmpeg_source_commit", "ffmpeg_source_sha256",
                     "libxml2_version", "libxml2_sha256", "openssl_version", "openssl_sha256",
-                    "vulkan_headers_version", "vulkan_headers_sha256" })
+                    "vulkan_headers_version", "vulkan_headers_sha256", "dav1d_version", "dav1d_sha256" })
                 properties.remove(key);
             try (final var output = Files.newOutputStream(configuration)) { properties.store(output, null); }
             final Run run = repack(this.directory, candidates);
@@ -214,6 +217,7 @@ public class RepackToolTest {
             assertNull(manifest.getProperty("libxml2.version"));
             assertNull(manifest.getProperty("openssl.version"));
             assertNull(manifest.getProperty("vulkan.headers.version"));
+            assertNull(manifest.getProperty("dav1d.version"));
             assertFalse(Files.readString(manifestFile).contains("=null"), "the manifest wrote a null value");
             // WITHOUT A DECLARED REF THE SOURCE FALLS BACK TO THE VERSION
             assertEquals("rebuilt:9.0-custom-1.5.14/ffmpeg-9.0-custom-1.5.14-linux-x86_64-gpl.jar", manifest.getProperty("linux.source"));
@@ -283,6 +287,31 @@ public class RepackToolTest {
             assertTrue(run.log().contains("Missing native or JNI component: avcodec"), run.log());
             assertInstalledArchivesKept(this.directory);
             assertEquals("existing manifest", Files.readString(manifest));
+        }
+
+        @Test
+        @DisplayName("A candidate that still carries libavdevice or ALSA keeps the archives and the manifest")
+        void unshippedNativeIsRefused() throws Exception {
+            for (final String library: new String[] { "libavdevice.so", "libjniavdevice.so", "libasound.so.2" }) {
+                final Path directory = Files.createDirectory(this.directory.resolve(library));
+                final Path candidates = candidates(directory, false, false, false);
+                final Path recordPath = candidates.resolve("linux-x86_64/build.properties");
+                final Properties record = load(recordPath);
+                // THE NATIVE JOINS A VERIFIED JAR WHOSE RECORD MATCHES IT, SO ONLY THE SHIPPING RULE CAN REFUSE IT
+                final Path jar = candidates.resolve("linux-x86_64").resolve(record.getProperty("archive"));
+                try (final var fs = FileSystems.newFileSystem(jar)) {
+                    Files.writeString(fs.getPath("org/bytedeco/ffmpeg/linux-x86_64/" + library), library);
+                }
+                record.setProperty("archive.sha256", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(jar))));
+                try (final var output = Files.newOutputStream(recordPath)) { record.store(output, null); }
+                final Path manifest = Files.createDirectories(directory.resolve("tools")).resolve("ffmpeg-manifest.properties");
+                Files.writeString(manifest, "existing manifest");
+                final Run run = repack(directory, candidates);
+                assertNotEquals(0, run.exit(), run.log());
+                assertTrue(run.log().contains("Native that never ships: " + library), run.log());
+                assertInstalledArchivesKept(directory);
+                assertEquals("existing manifest", Files.readString(manifest));
+            }
         }
 
         @Test
