@@ -47,8 +47,9 @@ jobs:
       - name: Install macOS build prerequisites
         if: runner.os == 'macOS'
         run: |
-          # THE INTEL IMAGE'S PYTHON.ORG LINKS BLOCK THE LINK OF THE PYTHON THAT MESON PULLS IN
-          brew install --overwrite autoconf autoconf-archive automake libtool pkgconf nasm ninja meson ragel gcc@13
+          # THE IMAGE'S PYTHON.ORG LINKS BLOCK THE LINK OF THE PYTHON THAT MESON PULLS IN, AND --overwrite SKIPS DEPENDENCIES
+          find /usr/local/bin -lname '*/Library/Frameworks/Python.framework/*' -delete
+          brew install autoconf autoconf-archive automake libtool pkgconf nasm ninja meson ragel gcc@13
           echo "GCC_LIBRARY_PATH=$(brew --prefix gcc@13)/lib/gcc/13" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=$(brew --prefix gcc@13)/lib/gcc/13" >> "$GITHUB_ENV"
           echo "DYLD_LIBRARY_PATH=$(brew --prefix gcc@13)/lib/gcc/13" >> "$GITHUB_ENV"
