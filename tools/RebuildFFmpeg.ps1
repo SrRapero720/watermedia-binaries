@@ -84,6 +84,8 @@ if (!(Test-Path -LiteralPath $source)) {
 if (!(Test-Path -LiteralPath $sourceMarker) -or (Get-Content -LiteralPath $sourceMarker -Raw) -cne $properties.ffmpeg_source_sha256) { throw 'Native source directory does not match the pinned source archive' }
 # THE RECIPE APPLIES ITS OWN TLS PATCH (tls_verify AND ca_file THROUGH HTTP, HLS AND DASH); THE PINNED ARCHIVE COVERS ITS BYTES
 $tlsPatch = Join-Path $source 'ffmpeg/ffmpeg-tls.patch'
+# AND ITS JPEG ONE, WHICH OFFERS THE NVDEC AND VA-API HWACCELS ONLY TO SEQUENTIAL FRAMES
+$mjpegPatch = Join-Path $source 'ffmpeg/ffmpeg-mjpeg-hwaccel.patch'
 
 # PATCH THE VERIFIED PRISTINE RECIPE ON EVERY RUN, PRESERVING ITS OTHER CODECS AND PLATFORM FLAGS.
 $zip = [IO.Compression.ZipFile]::OpenRead($sourceArchive)
@@ -167,6 +169,7 @@ if (!$recipe.Contains("DAV1D_VERSION=$dav1dVersion")) { throw 'Source dav1d vers
 if ([regex]::Matches($recipe, [regex]::Escape('patch -Np1 -d ffmpeg-$FFMPEG_VERSION < ../../ffmpeg-tls.patch')).Count -ne 1) { throw 'The native recipe must apply the TLS patch exactly once' }
 if ([regex]::Matches($recipe, [regex]::Escape('patch -Np1 -d ffmpeg-$FFMPEG_VERSION < ../../ffmpeg-headers.patch')).Count -ne 1) { throw 'The native recipe must apply the HTTP headers patch exactly once' }
 if ([regex]::Matches($recipe, [regex]::Escape('patch -Np1 -d ffmpeg-$FFMPEG_VERSION < ../../ffmpeg-http-keepalive.patch')).Count -ne 1) { throw 'The native recipe must apply the HTTP keep-alive patch exactly once' }
+if ([regex]::Matches($recipe, [regex]::Escape('patch -Np1 -d ffmpeg-$FFMPEG_VERSION < ../../ffmpeg-mjpeg-hwaccel.patch')).Count -ne 1) { throw 'The native recipe must apply the JPEG hwaccel patch exactly once' }
 Copy-Item -LiteralPath $headersPatch -Destination (Join-Path $source 'ffmpeg/ffmpeg-headers.patch') -Force
 Copy-Item -LiteralPath $keepalivePatch -Destination (Join-Path $source 'ffmpeg/ffmpeg-http-keepalive.patch') -Force
 [IO.File]::WriteAllText((Join-Path $source 'ffmpeg/cppbuild.sh'), $recipe, [Text.UTF8Encoding]::new($false))
@@ -303,7 +306,7 @@ if (!$VerifyOnly) {
     } finally { Pop-Location }
 }
 $ffmpegSource = [IO.Path]::GetFullPath((Join-Path $source "ffmpeg/cppbuild/$buildPlatform/ffmpeg-$ffmpegVersion"))
-$patches = @($tlsPatch, $headersPatch, $keepalivePatch)
+$patches = @($tlsPatch, $headersPatch, $keepalivePatch, $mjpegPatch)
 $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($patch in $patches) {
     foreach ($line in [IO.File]::ReadLines($patch)) {

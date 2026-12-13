@@ -48,6 +48,8 @@ A proxy connection is reused only for the same origin, a new request reuses a co
 previous one, every reply resets its leftover gzip input, ICY interval and Retry-After, and a reply without a status
 line or with an overflowing chunk size is refused. Kept connections are checked before reuse and closed once requests
 stop using them. Its checksum is required for candidates using this recipe too.
+The fork's recipe then applies `ffmpeg-mjpeg-hwaccel.patch`, which offers the NVDEC and VA-API hwaccels only to
+sequential JPEG frames: both decode baseline JPEG only, and a progressive frame handed to them failed with no picture.
 Custom candidates may supply equivalent capabilities through different sources; the packer checks
 the declared provenance and artifact hashes, while native behavior must be verified on its target platform.
 `Authorization`, `Proxy-Authorization`, `Cookie`, `Cookie2` and `X-WaterMedia-Token` are retained only
@@ -116,7 +118,7 @@ both probes pass, and their records include the source archive, HTTP headers and
 The same suite verifies header and cookie isolation across redirects, ports and nested HLS/DASH reads,
 including same-origin positive cases and a return to the original origin after a foreign request.
 The build verifies the round-trip patch set in an isolated copy of only the touched source files.
-It reverses keep-alive, headers and TLS in that order, reapplies TLS, headers and keep-alive, then compares
+It reverses the JPEG hwaccel, keep-alive, headers and TLS patches in that order, reapplies them forward, then compares
 every file's SHA-256 with the compiled source. This validates overlapping patches without changing
 the build tree. Source checks complement the runtime probes; they do not claim that every vulnerability
 has a dedicated exploit regression test.
