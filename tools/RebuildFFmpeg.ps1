@@ -445,9 +445,10 @@ if ($Platform.StartsWith('macosx-')) {
         }
     } finally { $archive.Dispose() }
 }
+# THE FIXTURE CLI STILL LINKS libavdevice, WHICH THE CANDIDATE DROPS, SO IT ALSO READS THE BUILD'S OWN LIBRARIES
 $env:PATH = $packaged + [IO.Path]::PathSeparator + (Join-Path $native 'bin') + [IO.Path]::PathSeparator + $env:PATH
-$env:LD_LIBRARY_PATH = $packaged + ':' + $env:LD_LIBRARY_PATH
-$env:DYLD_LIBRARY_PATH = $packaged + ':' + $env:DYLD_LIBRARY_PATH
+$env:LD_LIBRARY_PATH = $packaged + ':' + (Join-Path $native 'lib') + ':' + $env:LD_LIBRARY_PATH
+$env:DYLD_LIBRARY_PATH = $packaged + ':' + (Join-Path $native 'lib') + ':' + $env:DYLD_LIBRARY_PATH
 Push-Location $smoke
 try {
     $fixtureEncoder = if ($variant -ceq 'gpl') { 'libx264' } else { 'libopenh264' }
