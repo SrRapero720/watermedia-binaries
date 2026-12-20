@@ -1,13 +1,12 @@
 FFmpeg (https://ffmpeg.org) provides the native multimedia libraries shipped by this module
-(avcodec, avformat, avutil, avfilter, avdevice, swscale and swresample). WaterMedia builds the
-suffix-free org.bytedeco:ffmpeg:9.0.2-1.5.14 classifiers from the pinned JavaCPP preset source.
+(avcodec, avformat, avutil, avfilter, swscale and swresample). WaterMedia builds the
+suffix-free org.bytedeco:ffmpeg:9.0.3-1.5.14 classifiers from the pinned JavaCPP preset source.
 The configuration uses --enable-version3 and excludes --enable-gpl, --enable-nonfree, x264 and
 x265. The resulting FFmpeg libraries report GNU Lesser General Public License version 3 or later.
 
 Supporting native libraries bundled beside FFmpeg are documented separately under META-INF/licenses,
-including JavaCPP JNI, Linux x64 VA-API/DRM, Linux ARM64 ALSA, Raspberry Pi userland and Rockchip MPP,
-macOS GCC runtimes and Windows winpthreads. Other statically linked libraries retain their own compatible
-license and notice requirements.
+including JavaCPP JNI, Linux x64 VA-API/DRM, Rockchip MPP, dav1d, macOS GCC runtimes and Windows winpthreads.
+Other statically linked libraries retain their own compatible license and notice requirements.
 
 The upstream FFmpeg LICENSE.md follows:
 # License
