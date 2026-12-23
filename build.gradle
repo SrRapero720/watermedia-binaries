@@ -33,6 +33,8 @@ dependencies {
     // THE API JAR OF THE REBUILT PRESET, NAMED AFTER THIS MODULE'S ffmpeg_version (SEE tools/NATIVE_REBUILD.md); THE CORE MERGES THE SAME FILE INTO ITS JAR
     toolsCompileOnly files('libs/ffmpeg-' + ffmpeg_version + '.jar')
     toolsCompileOnly "org.bytedeco:javacpp:$javacppVersion"
+    // RepackFFmpeg.java WRITES XZ, THE REPACK JOB RUNS IT WITH THIS JAR ON ITS CLASSPATH
+    toolsCompileOnly "org.tukaani:xz:$xz_version"
     library 'org.watermedia:watermedia'
     implementation "org.tukaani:xz:$xz_version"
 }
