@@ -48,11 +48,12 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * Verifies the native provisioning of Binaries: yt-dlp checksums and the BotGuard trust pins, FFmpeg installs that keep
- * their natives, repair themselves, fail closed and delete the unused ones, BotGuard archive extraction, and the
- * executables' override check, extraction dispatch, offline cache and old generations.
+ * Verifies the native provisioning of Binaries: yt-dlp checksums and the BotGuard trust pins, native installs that keep
+ * their files, repair themselves, fail closed and delete the unused ones, the ISPC natives this jar carries, BotGuard
+ * archive extraction, and the executables' override check, extraction dispatch, offline cache and old generations.
  */
 @DisplayName("Native provisioning")
 public class NativeProvisionTest {
@@ -98,7 +99,7 @@ public class NativeProvisionTest {
     }
 
     private static Path install(final Path directory, final Fixture fixture) throws IOException {
-        return FFmpegBinaries.install(directory, fixture.version(), fixture.libraries(), new ByteArrayInputStream(fixture.archive()));
+        return NativeArchive.install("FFmpeg", directory, fixture.version(), fixture.libraries(), new ByteArrayInputStream(fixture.archive()));
     }
 
     // AN ARCHIVE THAT FAILS ON ITS FIRST READ: AN INSTALL THAT RETURNS WITH IT EXTRACTED NOTHING
@@ -175,7 +176,7 @@ public class NativeProvisionTest {
             try (final var files = Files.list(installed)) {
                 assertEquals(Set.of("native.dll", "glue.dll", "usage.date"), files.map(file -> file.getFileName().toString()).collect(Collectors.toSet()));
             }
-            assertEquals(installed, FFmpegBinaries.install(this.directory, fixture.version(), fixture.libraries(), unreadable()));
+            assertEquals(installed, NativeArchive.install("FFmpeg", this.directory, fixture.version(), fixture.libraries(), unreadable()));
         }
 
         @Test
@@ -209,10 +210,10 @@ public class NativeProvisionTest {
         void failedInstallLeavesNoNative() throws Exception {
             final Path previous = install(this.directory, fixture("9.0.2-1.5.14", Map.of("native.dll", "previous")));
             final var fixture = fixture("9.0.3-1.5.14", Map.of("native.dll", "native"));
-            assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, fixture.version(), fixture.libraries(), unreadable()));
+            assertThrows(IOException.class, () -> NativeArchive.install("FFmpeg", this.directory, fixture.version(), fixture.libraries(), unreadable()));
             // SAME NAME, OTHER BYTES: THE DIGEST OF THE MANIFEST REFUSES THE NATIVE
             final var forged = fixture("9.0.3-1.5.14", Map.of("native.dll", "forged"));
-            final IOException refused = assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, fixture.version(), fixture.libraries(), new ByteArrayInputStream(forged.archive())));
+            final IOException refused = assertThrows(IOException.class, () -> NativeArchive.install("FFmpeg", this.directory, fixture.version(), fixture.libraries(), new ByteArrayInputStream(forged.archive())));
             assertTrue(refused.getMessage().startsWith("(wm_err:0149)"), refused.getMessage());
             try (final var files = Files.list(this.directory.resolve("9.0.3-1.5.14"))) {
                 assertEquals(List.of(), files.toList(), "a failed install left files");
@@ -227,13 +228,13 @@ public class NativeProvisionTest {
             final var good = fixture("v1", Map.of("native.dll", "native"));
             // THE ENTRY WOULD LAND IN directory ITSELF, OUT OF THE FOLDER OF ITS VERSION
             final var unsafe = fixture("v1", Map.of("../escape", "bad"));
-            final IOException incomplete = assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, "v1", good.libraries(), new ByteArrayInputStream(unsafe.archive())));
-            assertTrue(incomplete.getMessage().startsWith("(wm_err:9019)"), incomplete.getMessage());
+            final IOException incomplete = assertThrows(IOException.class, () -> NativeArchive.install("FFmpeg", this.directory, "v1", good.libraries(), new ByteArrayInputStream(unsafe.archive())));
+            assertTrue(incomplete.getMessage().startsWith("(wm_err:9026)"), incomplete.getMessage());
             assertFalse(Files.exists(this.directory.resolve("escape")), "the entry escaped its folder");
             assertFalse(Files.exists(this.directory.resolve("v1").resolve("native.dll")));
             for (final String version: new String[] { "../up", "a/b", "", ".hidden" }) {
-                final IOException invalid = assertThrows(IOException.class, () -> FFmpegBinaries.install(this.directory, version, good.libraries(), new ByteArrayInputStream(good.archive())));
-                assertTrue(invalid.getMessage().startsWith("(wm_err:9016)"), invalid.getMessage());
+                final IOException invalid = assertThrows(IOException.class, () -> NativeArchive.install("FFmpeg", this.directory, version, good.libraries(), new ByteArrayInputStream(good.archive())));
+                assertTrue(invalid.getMessage().startsWith("(wm_err:9023)"), invalid.getMessage());
             }
         }
 
@@ -243,7 +244,7 @@ public class NativeProvisionTest {
             final var fixture = fixture("9.0.3-1.5.14", Map.of("native.dll", "native"));
             final byte[] zip;
             try (final var input = new XZInputStream(new ByteArrayInputStream(fixture.archive()))) { zip = input.readAllBytes(); }
-            assertThrows(XZFormatException.class, () -> FFmpegBinaries.install(this.directory, fixture.version(), fixture.libraries(), new ByteArrayInputStream(zip)));
+            assertThrows(XZFormatException.class, () -> NativeArchive.install("FFmpeg", this.directory, fixture.version(), fixture.libraries(), new ByteArrayInputStream(zip)));
             try (final var files = Files.list(this.directory.resolve("9.0.3-1.5.14"))) {
                 assertEquals(List.of(), files.toList(), "a plain ZIP installed files");
             }
@@ -304,12 +305,70 @@ public class NativeProvisionTest {
                 // A BUILD WITH OTHER BYTES UNDER THE SAME VERSION CANNOT TAKE THE PLACE OF THE LOADED NATIVE
                 final var rebuilt = fixture("9.0.2-1.5.14", Map.of("native.dll", "rebuilt", "glue.dll", "glue"));
                 final IOException refused = assertThrows(IOException.class, () -> install(this.directory, rebuilt));
-                assertTrue(refused.getMessage().startsWith("(wm_err:9018)"), refused.getMessage());
+                assertTrue(refused.getMessage().startsWith("(wm_err:9025)"), refused.getMessage());
                 assertEquals("native", Files.readString(held.resolve("native.dll")));
             }
             // ONCE RELEASED, THE NEXT START OF ANOTHER VERSION DELETES IT
             install(this.directory, other);
             assertFalse(Files.exists(held), "the released install stayed");
+        }
+    }
+
+    @Nested
+    @DisplayName("ISPC natives")
+    class ISPCNatives {
+        @TempDir Path directory;
+
+        @Test
+        @DisplayName("Every ISPC archive of the jar installs its library and its JNI glue")
+        void bundledArchivesInstall() throws Exception {
+            int bundled = 0;
+            for (final String platform: new String[] { "linux", "linux-arm64", "macos", "macos-arm64", "windows" }) {
+                final var manifest = new Properties();
+                try (final var input = ISPCBinaries.class.getResourceAsStream("/META-INF/ispc-" + platform + ".properties")) {
+                    if (input == null) continue;
+                    manifest.load(input);
+                }
+                bundled++;
+                final Path installed = NativeArchive.install("ISPC", this.directory, manifest, platform, "/libs/ispc-" + platform + ".zip.xz");
+                assertEquals(this.directory.resolve(manifest.getProperty("version") + "-" + platform), installed);
+                final Set<String> expected = switch (platform) {
+                    case "windows" -> Set.of("ispc_texcomp.dll", "jniISPC.dll", "usage.date");
+                    case "macos", "macos-arm64" -> Set.of("libispc_texcomp.dylib", "libjniISPC.dylib", "usage.date");
+                    default -> Set.of("libispc_texcomp.so", "libjniISPC.so", "usage.date");
+                };
+                try (final var files = Files.list(installed)) {
+                    assertEquals(expected, files.map(file -> file.getFileName().toString()).collect(Collectors.toSet()));
+                }
+            }
+            assumeTrue(bundled > 0, "This build has no ISPC natives, tools/BuildISPC.ps1 compiles them");
+        }
+
+        @Test
+        @DisplayName("A jar without natives for this platform answers null and creates no folder, any other installs them")
+        void startFollowsTheJar() throws Exception {
+            final boolean bundled = ISPCBinaries.class.getResource("/META-INF/ispc-" + IOTool.platformClassifier() + ".properties") != null;
+            final Path folder = this.directory.resolve("ispc");
+            final Path installed = ISPCBinaries.start(folder);
+            assertEquals(bundled, installed != null);
+            assertEquals(bundled, Files.exists(folder));
+            if (bundled) assertTrue(Files.isRegularFile(installed.resolve(System.mapLibraryName("jniISPC"))), "the JNI glue is missing");
+        }
+
+        @Test
+        @DisplayName("A manifest without natives of the platform, with a native that climbs out or without its archive installs nothing")
+        void brokenManifestInstallsNothing() {
+            final var manifest = new Properties();
+            manifest.setProperty("version", "1.0.0");
+            manifest.setProperty("linux.native.libjniISPC.so.sha256", "a".repeat(64));
+            final IOException empty = assertThrows(IOException.class, () -> NativeArchive.install("ISPC", this.directory, manifest, "windows", "/libs/missing.zip.xz"));
+            assertTrue(empty.getMessage().startsWith("(wm_err:9021)"), empty.getMessage());
+            final IOException missing = assertThrows(IOException.class, () -> NativeArchive.install("ISPC", this.directory, manifest, "linux", "/libs/missing.zip.xz"));
+            assertTrue(missing.getMessage().startsWith("(wm_err:9022)"), missing.getMessage());
+            manifest.setProperty("linux.native.../escape.so.sha256", "a".repeat(64));
+            final IOException unsafe = assertThrows(IOException.class, () -> NativeArchive.install("ISPC", this.directory, manifest, "linux", "/libs/missing.zip.xz"));
+            assertTrue(unsafe.getMessage().startsWith("(wm_err:9020)"), unsafe.getMessage());
+            assertFalse(Files.exists(this.directory.resolve("1.0.0-linux")), "a broken manifest created its folder");
         }
     }
 

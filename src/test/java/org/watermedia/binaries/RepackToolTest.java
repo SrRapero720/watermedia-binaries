@@ -33,9 +33,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Verifies that {@code tools/RepackFFmpeg.java}, run in a clean JVM, repacks LGPL and custom GPL candidates into
  * complete archives and a manifest, and that a wrong argument count, record, archive name, component, provenance or
- * variant leaves the installed archives and manifest alone.
+ * variant leaves the installed archives and manifest alone. Verifies that {@code tools/PackISPC.java} writes what the
+ * installer reads.
  */
-@DisplayName("RepackFFmpeg")
+@DisplayName("Native packers")
 public class RepackToolTest {
     private static final String[] ARCHIVES = { "linux", "linux-arm64", "macos", "macos-arm64", "windows" };
     private static final long TOOL_TIMEOUT_MS = 20_000L;
@@ -118,13 +119,19 @@ public class RepackToolTest {
         return candidates;
     }
 
-    // RUNS THE TOOL ON root WITH THE GIVEN CANDIDATE DIRECTORIES IN A CLEAN JVM OF THE TEST'S RELEASE; A HUNG TOOL DIES AND FAILS
     private static Run repack(final Path root, final Path... candidates) throws Exception {
+        final List<String> arguments = new ArrayList<>(List.of(root.toString()));
+        for (final Path candidate: candidates) arguments.add(candidate.toString());
+        return run(root, "RepackFFmpeg", arguments);
+    }
+
+    // RUNS A TOOL IN A CLEAN JVM OF THE TEST'S RELEASE WITH ITS LOG IN root; A HUNG TOOL DIES AND FAILS
+    private static Run run(final Path root, final String tool, final List<String> arguments) throws Exception {
         final String java = Path.of(System.getProperty("java.home"), "bin", IOTool.platform().startsWith("windows-") ? "java.exe" : "java").toString();
-        // THE TOOL WRITES XZ WITH THE XZ FOR JAVA JAR THE BUILD ALREADY RESOLVES, AS THE REPACK JOB PASSES IT
+        // THE TOOLS WRITE XZ WITH THE XZ FOR JAVA JAR THE BUILD ALREADY RESOLVES, AS CI PASSES IT
         final String xz = Path.of(XZOutputStream.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
-        final List<String> command = new ArrayList<>(List.of(java, "-cp", xz, Path.of("tools/RepackFFmpeg.java").toAbsolutePath().toString(), root.toString()));
-        for (final Path candidate: candidates) command.add(candidate.toString());
+        final List<String> command = new ArrayList<>(List.of(java, "-cp", xz, Path.of("tools", tool + ".java").toAbsolutePath().toString()));
+        command.addAll(arguments);
         final Path log = root.resolve("process.log");
         final Process process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         final boolean exited;
@@ -134,7 +141,7 @@ public class RepackToolTest {
             if (process.isAlive()) process.destroyForcibly().waitFor(KILL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         }
         final String output = new String(Files.readAllBytes(log), StandardCharsets.UTF_8);
-        assertTrue(exited, "RepackFFmpeg did not finish in " + TOOL_TIMEOUT_MS + " ms:\n" + output);
+        assertTrue(exited, tool + " did not finish in " + TOOL_TIMEOUT_MS + " ms:\n" + output);
         return new Run(process.exitValue(), output);
     }
 
@@ -149,7 +156,7 @@ public class RepackToolTest {
             assertEquals("existing " + archive, Files.readString(root.resolve("src/main/resources/libs/ffmpeg-" + archive + ".zip.xz")), archive + " was replaced");
     }
 
-    // THE ENTRIES OF AN INSTALLED ARCHIVE IN THEIR ORDER WITH THEIR TEXT, READ AS FFmpegBinaries READS THEM; EVERY ONE MUST BE STORED
+    // THE ENTRIES OF AN INSTALLED ARCHIVE IN THEIR ORDER WITH THEIR TEXT, READ AS NativeArchive READS THEM; EVERY ONE MUST BE STORED
     private static Map<String, String> entries(final Path root, final String archive) throws Exception {
         final var entries = new LinkedHashMap<String, String>();
         try (final var zip = new ZipInputStream(new XZInputStream(Files.newInputStream(root.resolve("src/main/resources/libs/ffmpeg-" + archive + ".zip.xz"))))) {
@@ -368,6 +375,45 @@ public class RepackToolTest {
         }
     }
 
-    // ONE RUN OF THE TOOL: ITS EXIT CODE AND ITS OUTPUT
+    @Nested
+    @DisplayName("ISPC natives")
+    class ISPCNatives {
+        @TempDir Path directory;
+
+        @Test
+        @DisplayName("The archive and the manifest of a platform install its library and its JNI glue")
+        void packedNativesInstall() throws Exception {
+            final Path natives = Files.createDirectory(this.directory.resolve("natives"));
+            Files.writeString(natives.resolve("libispc_texcomp.dylib"), "library");
+            Files.writeString(natives.resolve("libjniISPC.dylib"), "glue");
+            final Path output = this.directory.resolve("ispc");
+            final Run run = run(this.directory, "PackISPC", List.of(natives.toString(), "macos-arm64", output.toString(), "version=1.2.3", "source.commit=abc"));
+            assertEquals(0, run.exit(), run.log());
+            final Properties manifest = load(output.resolve("ispc-macos-arm64.properties"));
+            assertEquals("1.2.3", manifest.getProperty("version"));
+            assertEquals("abc", manifest.getProperty("source.commit"));
+            final var hashes = Map.of("libispc_texcomp.dylib", manifest.getProperty("macos-arm64.native.libispc_texcomp.dylib.sha256"),
+                    "libjniISPC.dylib", manifest.getProperty("macos-arm64.native.libjniISPC.dylib.sha256"));
+            try (final var archive = Files.newInputStream(output.resolve("ispc-macos-arm64.zip.xz"))) {
+                final Path installed = NativeArchive.install("ISPC", this.directory.resolve("install"), "1.2.3-macos-arm64", hashes, archive);
+                assertEquals("library", Files.readString(installed.resolve("libispc_texcomp.dylib")));
+                assertEquals("glue", Files.readString(installed.resolve("libjniISPC.dylib")));
+            }
+        }
+
+        @Test
+        @DisplayName("A platform without its JNI glue leaves no manifest, so the jar ships nothing half packed")
+        void missingGlueLeavesNoManifest() throws Exception {
+            final Path natives = Files.createDirectory(this.directory.resolve("natives"));
+            Files.writeString(natives.resolve("ispc_texcomp.dll"), "library");
+            final Path output = this.directory.resolve("ispc");
+            final Run run = run(this.directory, "PackISPC", List.of(natives.toString(), "windows", output.toString(), "version=1.2.3"));
+            assertNotEquals(0, run.exit(), run.log());
+            assertTrue(run.log().contains("jniISPC.dll"), run.log());
+            assertFalse(Files.exists(output.resolve("ispc-windows.properties")), "a failed pack left its manifest");
+        }
+    }
+
+    // ONE RUN OF A TOOL: ITS EXIT CODE AND ITS OUTPUT
     private record Run(int exit, String log) {}
 }

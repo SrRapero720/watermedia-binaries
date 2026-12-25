@@ -212,7 +212,7 @@ public final class RepackFFmpeg {
                 }
             }
 
-            // READ BACK EVERY BYTE AS FFmpegBinaries DOES AND COMPARE BOTH CRC AND SHA-256 AGAINST THE VERIFIED SOURCE, THE MARKER LAST,
+            // READ BACK EVERY BYTE AS NativeArchive DOES AND COMPARE BOTH CRC AND SHA-256 AGAINST THE VERIFIED SOURCE, THE MARKER LAST,
             // THEN DRAIN THE XZ STREAM SO ITS CHECKS AND INDEX GET VALIDATED TOO
             final var verified = new HashSet<String>();
             String last = null;

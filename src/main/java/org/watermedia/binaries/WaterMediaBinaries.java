@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -24,6 +25,7 @@ public final class WaterMediaBinaries extends WaterMedia.Module {
     public static final String ID = "watermedia_binaries";
     public static final String NAME = "WaterMedia: Binaries";
     public static final String FFMPEG_ID = "ffmpeg";
+    public static final String ISPC_ID = "ispc";
     public static final String YTDLP_ID = "yt-dlp";
     public static final String BOTGUARD_ID = "botguard";
     public static final Logger LOGGER = WaterMedia.logger(ID);
@@ -32,17 +34,19 @@ public final class WaterMediaBinaries extends WaterMedia.Module {
     // WaterMediaBinaries 9000-9009
     public static final int ERR_BIN_LOADED = 9000;
     public static final int ERR_BIN_NOT_STARTED = 9001;
-    // FFmpegBinaries 9010-9049
+    public static final int ERR_BIN_ISPC_LOG = 9002;
+    // FFmpegBinaries 9010-9019
     public static final int ERR_BIN_FFMPEG_PLATFORM = 9010;
     public static final int ERR_BIN_FFMPEG_MANIFEST_MISSING = 9011;
-    public static final int ERR_BIN_FFMPEG_MANIFEST_NAME = 9012;
-    public static final int ERR_BIN_FFMPEG_MANIFEST_EMPTY = 9013;
-    public static final int ERR_BIN_FFMPEG_MANIFEST_BUILD = 9014;
-    public static final int ERR_BIN_FFMPEG_ARCHIVE_MISSING = 9015;
-    public static final int ERR_BIN_FFMPEG_VERSION = 9016;
-    public static final int ERR_BIN_FFMPEG_FOLDER = 9017;
-    public static final int ERR_BIN_FFMPEG_REPLACE = 9018;
-    public static final int ERR_BIN_FFMPEG_ARCHIVE_INCOMPLETE = 9019;
+    public static final int ERR_BIN_FFMPEG_MANIFEST_BUILD = 9012;
+    // NativeArchive 9020-9039
+    public static final int ERR_BIN_ARCHIVE_NATIVE_NAME = 9020;
+    public static final int ERR_BIN_ARCHIVE_NATIVES_EMPTY = 9021;
+    public static final int ERR_BIN_ARCHIVE_MISSING = 9022;
+    public static final int ERR_BIN_ARCHIVE_VERSION = 9023;
+    public static final int ERR_BIN_ARCHIVE_FOLDER = 9024;
+    public static final int ERR_BIN_ARCHIVE_REPLACE = 9025;
+    public static final int ERR_BIN_ARCHIVE_INCOMPLETE = 9026;
     // ExecutableBinary 9050-9069
     public static final int ERR_BIN_EXECUTABLE_PLATFORM = 9050;
     public static final int ERR_BIN_EXECUTABLE_RELEASE_VERSION = 9051;
@@ -89,10 +93,16 @@ public final class WaterMediaBinaries extends WaterMedia.Module {
     protected void start(final String name, final Path tmp, final Path cwd, final boolean clientSide) throws IOException {
         // A DEDICATED SERVER PLAYS NOTHING, SO IT NEVER PROVISIONS THE NATIVES
         if (!clientSide) return;
-        paths = Map.of(YTDLP_ID, tmp.resolve(YTDLP_ID), BOTGUARD_ID, tmp.resolve(BOTGUARD_ID));
-        if (WaterMediaConfig.codecs.ffmpeg.disable) return;
-        final Path installed = FFmpegBinaries.start(tmp.resolve(FFMPEG_ID));
-        paths = Map.of(FFMPEG_ID, installed, YTDLP_ID, tmp.resolve(YTDLP_ID), BOTGUARD_ID, tmp.resolve(BOTGUARD_ID));
+        final var folders = new HashMap<>(Map.of(YTDLP_ID, tmp.resolve(YTDLP_ID), BOTGUARD_ID, tmp.resolve(BOTGUARD_ID)));
+        if (!WaterMediaConfig.codecs.ffmpeg.disable) folders.put(FFMPEG_ID, FFmpegBinaries.start(tmp.resolve(FFMPEG_ID)));
+        // ISPC ONLY ENCODES BCN, SO WATERMEDIA LOADS WITHOUT IT
+        try {
+            final Path installed = ISPCBinaries.start(tmp.resolve(ISPC_ID));
+            if (installed != null) folders.put(ISPC_ID, installed);
+        } catch (final IOException | RuntimeException e) {
+            LOGGER.error(IT, DataTool.errCode(ERR_BIN_ISPC_LOG) + "Failed to install the ISPC natives", e);
+        }
+        paths = Map.copyOf(folders);
     }
 
     static Path binaryDir(final String id) throws IOException {
