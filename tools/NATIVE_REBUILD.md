@@ -130,6 +130,9 @@ VA-API and DRM may come from the operating system. Some are already packaged by
 the preset, depending on architecture. These device and display libraries are distinct from the
 statically linked codec, XML and TLS libraries. A minimal Linux container still needs those system
 packages; dependencies outside the declared set are rejected.
+WaterMedia loads the VA, VA-DRM and DRM of the system first, because its GPU drivers only load in its own libva. The
+three copies of the Linux x64 archive only serve a system that lacks any of them, and they go together: libavutil
+links the three, so FFmpeg does not load there if one is missing.
 
 Each classifier must also preserve the packaged inventory: six FFmpeg libraries and six JNI bridges
 (libavdevice never ships), plus VA/VA-DRM/DRM on Linux x64, `libatomic` on macOS or `libwinpthread` on Windows. A system installation cannot hide a missing packaged dependency.
