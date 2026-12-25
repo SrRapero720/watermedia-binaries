@@ -1,0 +1,5 @@
+[submodule "ISPCTextureCompressor"]
+	path = ISPCTextureCompressor
+	url = https://github.com/SrRapero720/ISPCTextureCompressor.git
+	# ONLY tools/BuildISPC.ps1 READS IT AND BRINGS IT BY ITSELF, SO FRESH CLONES, THE CORE CI AND JITPACK SKIP ITS 41 MB
+	update = none
