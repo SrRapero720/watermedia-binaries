@@ -1,0 +1,61 @@
+name: ISPC Natives
+
+# building-test.yml AND building-release.yml CALL IT, SO EVERY BUILD COMPILES THE ISPC NATIVES IT SHIPS. A LOCAL BUILD TAKES
+# THE FIVE PLATFORMS OF ANY RUN WITH gh run download <run> -p "ispc-*" -D build/ispc
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  natives:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            platform: linux-x86_64
+          - runner: ubuntu-22.04-arm
+            platform: linux-arm64
+          - runner: windows-2022
+            platform: windows-x86_64
+          - runner: macos-15-intel
+            platform: macosx-x86_64
+          - runner: macos-15
+            platform: macosx-arm64
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: watermedia/binaries
+
+    steps:
+      # THE BINDINGS THE JNI GLUE COMES FROM LIVE IN THE CORE (org.watermedia.natives.ispc.ISPC)
+      - name: Checkout WaterMedia provider
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: SrRapero720/watermedia
+          ref: master
+          path: watermedia
+
+      - name: Checkout Binaries revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: watermedia/binaries
+
+      - name: Set up patched Java
+        run: ./tools/SetupJava.ps1 -Platform '${{ matrix.platform }}'
+
+      - name: Build, verify and pack the ISPC natives
+        run: ./tools/BuildISPC.ps1 -Platform '${{ matrix.platform }}'
+
+      - name: Upload the ISPC archive
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ispc-${{ matrix.platform }}
+          path: watermedia/binaries/build/ispc/ispc-${{ matrix.platform }}
+          if-no-files-found: error
+          compression-level: 0

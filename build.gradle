@@ -33,19 +33,35 @@ dependencies {
     // THE API JAR OF THE REBUILT PRESET, NAMED AFTER THIS MODULE'S ffmpeg_version (SEE tools/NATIVE_REBUILD.md); THE CORE MERGES THE SAME FILE INTO ITS JAR
     toolsCompileOnly files('libs/ffmpeg-' + ffmpeg_version + '.jar')
     toolsCompileOnly "org.bytedeco:javacpp:$javacppVersion"
-    // RepackFFmpeg.java WRITES XZ, THE REPACK JOB RUNS IT WITH THIS JAR ON ITS CLASSPATH
+    // RepackFFmpeg.java AND PackISPC.java WRITE XZ, CI RUNS THEM WITH THIS JAR ON THEIR CLASSPATH
     toolsCompileOnly "org.tukaani:xz:$xz_version"
+    // VerifyISPC.java RUNS THE BINDINGS OF THE CORE
+    toolsCompileOnly providerClasses
     library 'org.watermedia:watermedia'
     implementation "org.tukaani:xz:$xz_version"
 }
 
 test {
-    inputs.files('tools/RepackFFmpeg.java', 'gradle.properties')
+    inputs.files('tools/RepackFFmpeg.java', 'tools/PackISPC.java', 'gradle.properties')
 }
 
+// THE ARCHIVE AND THE MANIFEST tools/BuildISPC.ps1 LEAVES IN ONE FOLDER PER PLATFORM. CI BUILDS THE FIVE AND REQUIRES THEM
+def ispcNatives = fileTree(layout.buildDirectory.dir('ispc')) { include 'ispc-*/ispc-*' }
+def ispcRequired = require_ispc.toBoolean()
 processResources {
     from('tools/ffmpeg-manifest.properties') {
         into 'META-INF'
+    }
+    from(ispcNatives.filter { it.name.endsWith('.zip.xz') }) {
+        into 'libs'
+    }
+    from(ispcNatives.filter { it.name.endsWith('.properties') }) {
+        into 'META-INF'
+    }
+    inputs.property('ispcRequired', ispcRequired)
+    doFirst {
+        def missing = ['linux', 'linux-arm64', 'macos', 'macos-arm64', 'windows'].findAll { platform -> !ispcNatives.any { it.name == "ispc-${platform}.properties" } }
+        if (ispcRequired && missing) throw new GradleException("Missing the ISPC natives of ${missing.join(', ')}")
     }
 }
 

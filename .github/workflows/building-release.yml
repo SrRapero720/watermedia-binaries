@@ -1,7 +1,8 @@
 name: Build for Release
 
-# A TAG BUILDS ONCE, PUBLISHES THE GITHUB RELEASE, THEN EACH STORE UPLOADS THAT JAR AND SYNCS ITS DESCRIPTION WITH
-# README.md, SO A STORE THAT FAILS NEVER HOLDS THE OTHER BACK. RUN BY HAND, IT ONLY SYNCS THE DESCRIPTIONS
+# A TAG COMPILES THE ISPC NATIVES, BUILDS ONCE, PUBLISHES THE GITHUB RELEASE, THEN EACH STORE UPLOADS THAT JAR AND SYNCS
+# ITS DESCRIPTION WITH README.md, SO A STORE THAT FAILS NEVER HOLDS THE OTHER BACK. RUN BY HAND, IT ONLY SYNCS THE
+# DESCRIPTIONS
 on:
   push:
     tags: ["*"]
@@ -22,7 +23,12 @@ defaults:
     working-directory: watermedia/binaries
 
 jobs:
+  ispc:
+    if: ${{ github.event_name == 'push' }}
+    uses: ./.github/workflows/building-ispc.yml
+
   build:
+    needs: ispc
     if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
 
@@ -49,8 +55,15 @@ jobs:
       - name: Set up the build
         uses: ./watermedia/binaries/.github/actions/setup-build
 
+      - name: Take the ISPC natives
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: ispc-*
+          path: watermedia/binaries/build/ispc
+          digest-mismatch: error
+
       - name: Build and test
-        run: gradle build --warning-mode fail
+        run: gradle build -Prequire_ispc=true --warning-mode fail
 
       - name: Keep the release files
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

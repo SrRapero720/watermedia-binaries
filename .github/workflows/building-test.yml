@@ -10,7 +10,11 @@ permissions:
   contents: read
 
 jobs:
+  ispc:
+    uses: ./.github/workflows/building-ispc.yml
+
   build:
+    needs: ispc
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -45,5 +49,12 @@ jobs:
         with:
           gradle-version: ${{ steps.versions.outputs.gradle }}
 
+      - name: Take the ISPC natives
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: ispc-*
+          path: watermedia/binaries/build/ispc
+          digest-mismatch: error
+
       - name: Build and test
-        run: gradle build --warning-mode fail
+        run: gradle build -Prequire_ispc=true --warning-mode fail

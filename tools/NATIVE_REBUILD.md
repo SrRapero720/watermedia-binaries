@@ -165,6 +165,43 @@ on [JavaCPP Presets master](https://github.com/bytedeco/javacpp-presets) and [Ja
 [libxml2 2.15.4 release notes](https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.news),
 [OpenSSL August 2026 advisory](https://mirror.openssl-library.org/news/secadv/20260825.txt).
 
+## ISPC natives
+
+The ISPC Texture Compressor encodes pictures into BC1 to BC7, ETC1 and ASTC blocks. Its sources are the
+`ISPCTextureCompressor` submodule, a fork of the library Intel discontinued, and no archive of it is committed: the
+`ISPC Natives` workflow compiles the five platforms before every `Build Test` and `Build for Release`, which run
+Gradle with `-Prequire_ispc=true` and fail when a platform is missing. It takes minutes, unlike FFmpeg.
+
+```powershell
+./tools/SetupJava.ps1 -Platform windows-x86_64
+./tools/BuildISPC.ps1 -Platform windows-x86_64
+```
+
+Use each platform's own OS and CPU. Windows needs Visual Studio 2022 with its C++ tools, Linux needs GCC and make, and
+macOS needs Xcode. `BuildISPC.ps1` does the rest:
+
+1. It downloads the ISPC compiler of `ispc_version` and the JavaCPP and XZ for Java jars into `build/native-tools`, all
+   checked against the SHA-256 of `gradle.properties`. The submodule stays out of the default checkout (`update = none`),
+   so the first build brings it.
+2. It compiles `ispc_texcomp` in `build/nr/ispc-<platform>` with the project file the fork keeps for each system: Visual
+   Studio with the static C++ runtime, `Makefile.linux` or Xcode, whose universal library is cut to one CPU.
+3. JavaCPP generates and compiles the JNI glue `jniISPC` from the bindings of the core,
+   `src/main/java/org/watermedia/natives/ispc/ISPC.java` in the folder above this one.
+4. Each library may only import the other one and the operating system.
+5. `VerifyISPC.java` runs every encoder: none writes past its output, and BC1 to BC5 decode back to their picture.
+6. `PackISPC.java` writes `ispc-<platform>.zip.xz` (the format of the FFmpeg archives) and its manifest
+   `ispc-<platform>.properties` with the SHA-256 of both natives into `build/ispc/ispc-<platform>`.
+
+Gradle puts whatever `build/ispc` holds into the jar, so a local build carries the platforms you compiled, and none at
+all is fine. To get the five of them without compiling, take the artifacts of any run of the workflow:
+
+```powershell
+gh run download <run> -p "ispc-*" -D build/ispc
+```
+
+To update the compressor, move the submodule to a commit that is already on GitHub. A change of `ISPC.java` in the core
+needs new natives, because the glue is generated from it.
+
 ## Reviewed FFmpeg security fixes
 
 The FFmpeg 9.0.3 release contains every reviewed fix below, so the recipe applies no security backport.
