@@ -1,5 +1,13 @@
 import org.gradle.api.attributes.Usage
 
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.time.Duration
+
 plugins {
     id 'java'
     id 'maven-publish'
@@ -43,12 +51,66 @@ test {
     inputs.files('tools/RepackFFmpeg.java', 'tools/PackISPC.java', 'gradle.properties')
 }
 
+// GIT KEEPS NO FFMPEG NATIVES, ONLY THE PRERELEASE THAT HOLDS THEM (ffmpeg_natives) AND THE SHA-256 OF EACH ARCHIVE (THE MANIFEST)
+def ffmpegManifest = file('tools/ffmpeg-manifest.properties')
+def ffmpegArchives = layout.buildDirectory.dir('ffmpeg')
+def ffmpegUrl = "https://github.com/${github}/releases/download/$ffmpeg_natives"
+def downloadFFmpeg = tasks.register('downloadFFmpeg') {
+    group = 'build setup'
+    description = 'Downloads the FFmpeg natives of ffmpeg_natives that build/ffmpeg lacks'
+    // NO DECLARED OUTPUT: GRADLE WOULD DELETE ARCHIVES tools/RepackFFmpeg.java LEFT THERE BEFORE ITS FIRST RUN
+    doLast {
+        def manifest = new Properties()
+        ffmpegManifest.withInputStream { manifest.load(it) }
+        def sha256 = { File archive ->
+            def digest = MessageDigest.getInstance('SHA-256')
+            archive.eachByte(65_536) { bytes, count -> digest.update(bytes, 0, count) }
+            digest.digest().encodeHex().toString()
+        }
+        def client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(30)).build()
+        manifest.stringPropertyNames().findAll { it.endsWith('.archive') }.sort().each { key ->
+            def name = manifest.getProperty(key)
+            def expected = manifest.getProperty("${key}.sha256")
+            def archive = ffmpegArchives.get().file(name).asFile
+            if (archive.isFile() && sha256(archive) == expected) return
+
+            // A CUT DOWNLOAD NEVER TAKES THE NAME OF THE ARCHIVE
+            archive.parentFile.mkdirs()
+            def part = new File(archive.parentFile, "${name}.part")
+            def request = HttpRequest.newBuilder(URI.create("$ffmpegUrl/$name")).timeout(Duration.ofMinutes(10)).build()
+            for (int attempt = 1; ; attempt++) {
+                try {
+                    def status = client.send(request, HttpResponse.BodyHandlers.ofFile(part.toPath())).statusCode()
+                    if (status != 200) throw new IOException("HTTP $status")
+                    break
+                } catch (IOException e) {
+                    part.delete()
+                    if (attempt == 3) throw new GradleException("Failed to download $ffmpegUrl/$name", e)
+                    sleep(5_000L * attempt)
+                }
+            }
+            def actual = sha256(part)
+            if (actual != expected) {
+                part.delete()
+                throw new GradleException("$ffmpegUrl/$name does not match the manifest, expected $expected and got $actual")
+            }
+            Files.move(part.toPath(), archive.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            logger.lifecycle("Downloaded $name")
+        }
+    }
+}
+
 // THE ARCHIVE AND THE MANIFEST tools/BuildISPC.ps1 LEAVES IN ONE FOLDER PER PLATFORM. CI BUILDS THE FIVE AND REQUIRES THEM
 def ispcNatives = fileTree(layout.buildDirectory.dir('ispc')) { include 'ispc-*/ispc-*' }
 def ispcRequired = require_ispc.toBoolean()
 processResources {
-    from('tools/ffmpeg-manifest.properties') {
+    from(ffmpegManifest) {
         into 'META-INF'
+    }
+    dependsOn downloadFFmpeg
+    from(ffmpegArchives) {
+        include 'ffmpeg-*.zip.xz'
+        into 'libs'
     }
     from(ispcNatives.filter { it.name.endsWith('.zip.xz') }) {
         into 'libs'

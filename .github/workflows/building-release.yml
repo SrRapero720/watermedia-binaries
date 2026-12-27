@@ -5,7 +5,8 @@ name: Build for Release
 # DESCRIPTIONS
 on:
   push:
-    tags: ["*"]
+    # ffmpeg-* ARE THE PRERELEASES THAT HOLD THE NATIVES
+    tags: ["*", "!ffmpeg-*"]
   workflow_dispatch:
     inputs:
       store:

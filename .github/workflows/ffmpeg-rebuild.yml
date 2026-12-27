@@ -20,7 +20,27 @@ permissions:
   contents: read
 
 jobs:
+  # A RUN OF ALL PUBLISHES THE PRERELEASE ffmpeg_natives NAMES. A TAKEN NAME FAILS HERE, NOT AFTER THE HOURS OF COMPILATION
+  prerelease:
+    if: ${{ inputs.platform == 'all' }}
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Checkout Binaries revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Check the prerelease is new
+        id: tag
+        run: |
+          tag=$(sed -n 's/^ffmpeg_natives=//p' gradle.properties | tr -d '\r')
+          [[ "$tag" == ffmpeg-* ]] || { echo "::error::ffmpeg_natives must start with ffmpeg-"; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then echo "::error::$tag exists, raise the r of ffmpeg_natives in gradle.properties"; exit 1; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: prerelease
+    if: ${{ !cancelled() && needs.prerelease.result != 'failure' }}
     strategy:
       fail-fast: false
       matrix:
@@ -142,9 +162,11 @@ jobs:
           compression-level: 0
 
   repack:
-    if: ${{ success() && inputs.platform == 'all' }}
-    needs: build
+    if: ${{ !cancelled() && inputs.platform == 'all' && needs.build.result == 'success' }}
+    needs: [prerelease, build]
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
     steps:
       - name: Checkout native packaging sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -214,7 +236,17 @@ jobs:
         with:
           name: ffmpeg-native
           path: |
-            src/main/resources/libs/ffmpeg-*.zip.xz
+            build/ffmpeg/ffmpeg-*.zip.xz
             tools/ffmpeg-manifest.properties
           if-no-files-found: error
           compression-level: 0
+
+      # THE BUILD TAKES THEM FROM HERE ONCE THE MANIFEST OF THIS PRERELEASE IS COMMITTED AS tools/ffmpeg-manifest.properties
+      - name: Publish the prerelease
+        run: >
+          gh release create "$TAG" build/ffmpeg/ffmpeg-*.zip.xz tools/ffmpeg-manifest.properties
+          --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title "$TAG"
+          --notes "FFmpeg natives the build of WATERMeDIA: Binaries downloads. Not a mod, get it from the other releases."
+        env:
+          TAG: ${{ needs.prerelease.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

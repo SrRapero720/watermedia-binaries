@@ -61,7 +61,7 @@ public final class RepackFFmpeg {
         platforms.put("windows", "windows-x86_64");
         platforms.put("windows-arm64", "windows-arm64");
         final Path staging = Files.createDirectories(root.resolve("build/ffmpeg-packages"));
-        final Path resources = Files.createDirectories(root.resolve("src/main/resources/libs"));
+        final Path archives = Files.createDirectories(root.resolve("build/ffmpeg"));
         final byte[] versionBytes = version.getBytes(StandardCharsets.UTF_8);
         // AVOID THE JDK'S 1980-01-01 SENTINEL, WHICH ADDS TIME ZONE DEPENDENT METADATA
         final var timestamp = LocalDateTime.of(1980, 1, 2, 0, 0);
@@ -201,14 +201,12 @@ public final class RepackFFmpeg {
             System.out.println(output.getFileName() + ": " + hashes.size() + " libraries, " + Files.size(output) + " bytes, SHA-256 " + archiveHash);
         }
 
-        // INSTALL ONLY AFTER ALL SIX PACKAGES HAVE PASSED VERIFICATION; AN UNCHANGED ARCHIVE KEEPS ITS FILE AND THE DEFLATE ZIP OF
-        // THE FORMER LAYOUT GOES, OR THE JAR WOULD CARRY BOTH
+        // INSTALL ONLY AFTER ALL SIX PACKAGES HAVE PASSED VERIFICATION. GRADLE TAKES THEM FROM HERE WITHOUT A DOWNLOAD
+
         for (final String platform: platforms.keySet()) {
             final String file = "ffmpeg-" + platform + ".zip.xz";
-            final Path output = resources.resolve(file);
-            if (Files.isRegularFile(output) && Files.mismatch(output, staging.resolve(file)) == -1L) Files.delete(staging.resolve(file));
-            else Files.move(staging.resolve(file), output, StandardCopyOption.REPLACE_EXISTING);
-            Files.deleteIfExists(resources.resolve("ffmpeg-" + platform + ".zip"));
+            final Path output = archives.resolve(file);
+            Files.move(staging.resolve(file), output, StandardCopyOption.REPLACE_EXISTING);
         }
         final Path record = tools.resolve("ffmpeg-manifest.properties");
         if (!Files.isRegularFile(record) || !Files.readString(record).contentEquals(manifest))

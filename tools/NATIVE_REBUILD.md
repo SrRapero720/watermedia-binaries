@@ -120,7 +120,12 @@ mixes both roots (harfbuzz failed with "path is on mount 'W:', start on mount 'D
 2. In the core, change the library versions of `natives/ffmpeg/presets` when their major moved (`avutil@.61` and `avutil-61`).
 3. Run `RebuildFFmpeg.ps1 -PrepareOnly` and copy `build/nr/glue-<platform>/parsed/org/watermedia/natives/ffmpeg` over the
    bindings of the core. Git Bash on PATH is enough for this step on Windows.
-4. Push the core, run the `FFmpeg Rebuild` workflow and install its `ffmpeg-native` artifact.
+4. Name the new prerelease in `ffmpeg_natives` of `gradle.properties` (`ffmpeg-<version>-r1`), push both repositories and run
+   the `FFmpeg Rebuild` workflow for all.
+5. Commit the `ffmpeg-manifest.properties` of that prerelease as `tools/ffmpeg-manifest.properties`. Builds download the new
+   natives from then on.
+
+A new build of the same FFmpeg, after a change of the recipe or of the bindings, takes the next `r` and steps 4 and 5.
 
 ### What a candidate proves
 
@@ -163,17 +168,22 @@ A system installation cannot hide a missing packaged dependency.
 
 ### Packing the six platforms
 
-The workflow uploads only successfully verified candidates and never creates branches, commits, releases or publications.
+Git keeps no natives. A run of all publishes the six archives and their manifest as the prerelease `ffmpeg_natives` names, and
+fails at once when that name is taken. The `downloadFFmpeg` task brings to `build/ffmpeg` the archives it lacks and checks
+their SHA-256 against `tools/ffmpeg-manifest.properties`. The release, both CIs, JitPack and a local build all take them there.
+Never delete a prerelease: the commits that name it could not be built again.
+
+The workflow uploads only successfully verified candidates and never creates branches or commits.
 Its platform selector can retry one failed target while the other builds continue. Failed jobs may
 upload separate `unverified-ffmpeg-*` diagnostics with the natives, the CLI and the build logs.
 These lack the successful verification record and must never replace the distributed libraries.
 An `all` run repacks only after every matrix target succeeds. It downloads each verified artifact into
-its own platform directory, validates the six records as one set and uploads the completed `ffmpeg-native`
-resource bundle. Single-platform retries stop after uploading their candidate.
+its own platform directory, validates the six records as one set, uploads the completed `ffmpeg-native`
+bundle and publishes the prerelease. Single-platform retries stop after uploading their candidate.
 All six candidates must pass before replacing the distributed native set. Updating a recipe does
-not change the currently bundled archives by itself; the source manifest must match any replaced archives.
+not change the natives of a build by itself, the committed manifest does.
 
-Collect all six artifact directories under `build/rebuilt/<platform>` and run it with the XZ for Java jar of
+To pack candidates of several runs, collect the six artifact directories under `build/rebuilt/<platform>` and run it with the XZ for Java jar of
 `xz_version` (`xz_sha256` pins it, the repack job downloads it from Maven Central):
 
 ```powershell
@@ -181,7 +191,7 @@ java -cp <xz-1.12.jar> tools/RepackFFmpeg.java . build/rebuilt
 ```
 
 The repacker requires matching source, version and verification records, the same Java bindings on every platform and the
-SHA-256 of every native, then writes `ffmpeg-<platform>.zip.xz`: a ZIP of stored natives in one XZ stream, through the BCJ
+SHA-256 of every native, then writes `build/ffmpeg/ffmpeg-<platform>.zip.xz`: a ZIP of stored natives in one XZ stream, through the BCJ
 filter of the platform's CPU and LZMA2 at preset 9 with a 32 MiB dictionary. It reads every native
 back as the installer does and records their sources and SHA-256 in `tools/ffmpeg-manifest.properties`, the manifest the
 installer trusts. A client on a platform without an archive there gets an error that names it.

@@ -53,7 +53,7 @@ public class RepackToolTest {
             properties.setProperty("ffmpeg_license", "GPL-3.0-or-later");
         }
         try (final var output = Files.newOutputStream(directory.resolve("gradle.properties"))) { properties.store(output, null); }
-        final Path resources = Files.createDirectories(directory.resolve("src/main/resources/libs"));
+        final Path resources = Files.createDirectories(directory.resolve("build/ffmpeg"));
         final Path candidates = Files.createDirectory(directory.resolve("candidates"));
         final String[] platforms = { "linux-x86_64", "linux-arm64", "macosx-x86_64", "macosx-arm64", "windows-x86_64", "windows-arm64" };
         final String[][] support = { { "libva.so.2", "libva-drm.so.2", "libdrm.so.2" },
@@ -141,13 +141,13 @@ public class RepackToolTest {
 
     private static void assertInstalledArchivesKept(final Path root) throws Exception {
         for (final String archive: ARCHIVES)
-            assertEquals("existing " + archive, Files.readString(root.resolve("src/main/resources/libs/ffmpeg-" + archive + ".zip.xz")), archive + " was replaced");
+            assertEquals("existing " + archive, Files.readString(root.resolve("build/ffmpeg/ffmpeg-" + archive + ".zip.xz")), archive + " was replaced");
     }
 
     // THE ENTRIES OF AN INSTALLED ARCHIVE IN THEIR ORDER WITH THEIR TEXT, READ AS NativeArchive READS THEM; EVERY ONE MUST BE STORED
     private static Map<String, String> entries(final Path root, final String archive) throws Exception {
         final var entries = new LinkedHashMap<String, String>();
-        try (final var zip = new ZipInputStream(new XZInputStream(Files.newInputStream(root.resolve("src/main/resources/libs/ffmpeg-" + archive + ".zip.xz"))))) {
+        try (final var zip = new ZipInputStream(new XZInputStream(Files.newInputStream(root.resolve("build/ffmpeg/ffmpeg-" + archive + ".zip.xz"))))) {
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
                 assertEquals(ZipEntry.STORED, entry.getMethod(), entry.getName() + " is compressed twice");
@@ -167,8 +167,6 @@ public class RepackToolTest {
         @DisplayName("LGPL candidates produce a complete manifest and version markers")
         void lgplCandidatesProduceCompleteManifestAndMarkers() throws Exception {
             final Path candidates = candidates(this.directory, false, false, false);
-            // THE DEFLATE ZIPS OF THE FORMER LAYOUT LEAVE WITH THE INSTALL, OR THE JAR WOULD CARRY BOTH
-            for (final String archive: ARCHIVES) Files.writeString(this.directory.resolve("src/main/resources/libs/ffmpeg-" + archive + ".zip"), "former " + archive);
             final Run run = repack(this.directory, candidates);
             assertEquals(0, run.exit(), run.log());
             final Properties manifest = load(this.directory.resolve("tools/ffmpeg-manifest.properties"));
@@ -183,7 +181,6 @@ public class RepackToolTest {
                 final var entries = new ArrayList<>(entries(this.directory, archive).entrySet());
                 assertEquals("version.cfg", entries.get(entries.size() - 1).getKey(), archive + " ends with its marker");
                 assertEquals(manifest.getProperty("version"), entries.get(entries.size() - 1).getValue());
-                assertFalse(Files.exists(this.directory.resolve("src/main/resources/libs/ffmpeg-" + archive + ".zip")), archive + " kept its former ZIP");
             }
             assertEquals("XZ", manifest.getProperty("compression"));
         }
@@ -246,7 +243,7 @@ public class RepackToolTest {
             assertTrue(run.log().contains("Usage: RepackFFmpeg <binaries-root> <verified-candidate-directory>"), run.log());
             assertInstalledArchivesKept(this.directory);
             assertEquals("existing manifest", Files.readString(manifest));
-            assertFalse(Files.exists(this.directory.resolve("build")), "the tool staged packages");
+            assertFalse(Files.exists(this.directory.resolve("build/ffmpeg-packages")), "the tool staged packages");
         }
 
         @Test
