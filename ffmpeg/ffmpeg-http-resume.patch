@@ -10,9 +10,6 @@ announces ranges and answers 200 with the whole body.
 diff --git a/doc/protocols.texi b/doc/protocols.texi
 index 03446e2..3d3e425 100644
 --- a/doc/protocols.texi
-diff --git a/doc/protocols.texi b/doc/protocols.texi
-index 03446e2..3d3e425 100644
---- a/doc/protocols.texi
 +++ b/doc/protocols.texi
 @@ -595,6 +595,11 @@ include specific status codes (e.g. '503') or the strings '4xx' / '5xx'.
  @item reconnect_streamed
