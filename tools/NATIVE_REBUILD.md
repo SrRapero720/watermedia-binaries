@@ -69,6 +69,9 @@ The Vulkan-Headers release of `vulkan_headers_version` goes first on `CPATH`, so
     TLS library of this build).
   - Keeps cookies by host and shares them between the playlists and the segments. What crosses to another origin is still
     decided by `ffmpeg-headers.patch`.
+- `ffmpeg-http-resume.patch`: adds the HTTP option `reconnect_discard`. A segment cut short by a server without ranges, or that
+  ignores them, is requested again and what was already read is discarded. HLS and DASH took the cut as the end of the
+  segment and lost its rest. It has no PR yet.
 - `ffmpeg-mjpeg-hwaccel.patch`: offers the NVDEC and VA-API hwaccels only to sequential JPEG frames: both decode baseline
   JPEG only, and a progressive frame handed to them failed with no picture. It has no PR yet.
 - `ffmpeg-macosx.patch`, `lame.patch`, `libvpx-linux-arm.patch` and `openssl-mingwarm64.patch`: build fixes.

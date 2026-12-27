@@ -137,7 +137,7 @@ if (!$VerifyOnly) {
 }
 
 # THE COMPILED SOURCES CARRY THE PATCHES WATERMEDIA RELIES ON: REVERSED AND APPLIED AGAIN IN A COPY, THEY GIVE THE SAME FILES
-$patches = @('ffmpeg-tls.patch', 'ffmpeg-headers.patch', 'ffmpeg-http-keepalive.patch', 'ffmpeg-mjpeg-hwaccel.patch' | ForEach-Object { Join-Path $recipe $_ })
+$patches = @('ffmpeg-tls.patch', 'ffmpeg-headers.patch', 'ffmpeg-http-keepalive.patch', 'ffmpeg-http-resume.patch', 'ffmpeg-mjpeg-hwaccel.patch' | ForEach-Object { Join-Path $recipe $_ })
 $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($patch in $patches) {
     foreach ($line in [IO.File]::ReadLines($patch)) {

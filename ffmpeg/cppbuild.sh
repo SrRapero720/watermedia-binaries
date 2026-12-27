@@ -181,6 +181,8 @@ if [[ "$2" == prepare ]]; then
     # backport of https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26456
     # TODO: remove when the packaged FFmpeg keeps the connections of redirected HLS segments
     patch -Np1 -d ffmpeg-$FFMPEG_VERSION < "$RECIPE/ffmpeg-http-keepalive.patch"
+    # TODO: remove when the packaged FFmpeg resumes an HLS or DASH segment cut short by a server without ranges
+    patch -Np1 -d ffmpeg-$FFMPEG_VERSION < "$RECIPE/ffmpeg-http-resume.patch"
     # TODO: remove when the packaged FFmpeg stops offering the NVDEC and VA-API hwaccels to progressive and lossless JPEG frames
     patch -Np1 -d ffmpeg-$FFMPEG_VERSION < "$RECIPE/ffmpeg-mjpeg-hwaccel.patch"
     sedinplace 's/#define MAX_SLICES 32/#define MAX_SLICES 256/g' ffmpeg-$FFMPEG_VERSION/libavcodec/h264dec.h

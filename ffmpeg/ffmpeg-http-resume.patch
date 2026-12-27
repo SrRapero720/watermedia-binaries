@@ -1,0 +1,125 @@
+Resume of an HTTP body cut short by a server without ranges, by WaterMedia.
+Apply after ffmpeg-http-keepalive.patch.
+
+hls.c and dashdec.c take a read error in the middle of a segment as its end
+and go on with the next one, and "reconnect" only resumes what is served with
+ranges. The option reconnect_discard (off by default) requests the resource
+again and discards what was already read. It also covers a server that
+announces ranges and answers 200 with the whole body.
+
+diff --git a/doc/protocols.texi b/doc/protocols.texi
+index 03446e2..3d3e425 100644
+--- a/doc/protocols.texi
++++ b/doc/protocols.texi
+@@ -595,6 +595,11 @@ include specific status codes (e.g. '503') or the strings '4xx' / '5xx'.
+ @item reconnect_streamed
+ If set then even streamed/non seekable streams will be reconnected on errors.
+ 
++@item reconnect_discard
++If set, a reply cut short whose server does not serve ranges is resumed by
++requesting the whole resource again and discarding what was already read.
++It has no effect with @option{end_offset}, @option{request_size} or ICY streams. Default is 0.
++
+ @item reconnect_delay_max
+ Set the maximum delay in seconds after which to give up reconnecting.
+ 
+diff --git a/libavformat/http.c b/libavformat/http.c
+index c81796b..85aa98e 100644
+--- a/libavformat/http.c
++++ b/libavformat/http.c
+@@ -147,6 +147,7 @@ typedef struct HTTPContext {
+     int reconnect_at_eof;
+     int reconnect_on_network_error;
+     int reconnect_streamed;
++    int reconnect_discard;
+     int reconnect_delay_max;
+     char *reconnect_on_http_error;
+     int listen;
+@@ -220,6 +221,7 @@ static const AVOption http_options[] = {
+     { "reconnect_on_network_error", "auto reconnect in case of tcp/tls error during connect", OFFSET(reconnect_on_network_error), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, D },
+     { "reconnect_on_http_error", "list of http status codes to reconnect on", OFFSET(reconnect_on_http_error), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D },
+     { "reconnect_streamed", "auto reconnect streamed / non seekable streams", OFFSET(reconnect_streamed), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, D },
++    { "reconnect_discard", "resume a body served without ranges by requesting it again and discarding what was read", OFFSET(reconnect_discard), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, D },
+     { "reconnect_delay_max", "max reconnect delay in seconds after which to give up", OFFSET(reconnect_delay_max), AV_OPT_TYPE_INT, { .i64 = 120 }, 0, UINT_MAX/1000/1000, D },
+     { "reconnect_max_retries", "the max number of times to retry a connection", OFFSET(reconnect_max_retries), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, INT_MAX, D },
+     { "reconnect_delay_total_max", "max total reconnect delay in seconds after which to give up", OFFSET(reconnect_delay_total_max), AV_OPT_TYPE_INT, { .i64 = 256 }, 0, UINT_MAX/1000/1000, D },
+@@ -2460,6 +2462,20 @@ static int http_buf_read_compressed(URLContext *h, uint8_t *buf, int size)
+ 
+ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int force_reconnect);
+ 
++/* Read and drop the body of a new reply up to the offset resume. */
++static int http_discard_until(URLContext *h, uint64_t resume)
++{
++    HTTPContext *s = h->priv_data;
++    uint8_t discard[4096];
++
++    while (s->off < resume) {
++        int ret = http_buf_read(h, discard, FFMIN(resume - s->off, sizeof(discard)));
++        if (ret < 0)
++            return ret == AVERROR_EOF ? AVERROR(EIO) : ret;
++    }
++    return 0;
++}
++
+ static int http_read_stream(URLContext *h, uint8_t *buf, int size)
+ {
+     HTTPContext *s = h->priv_data;
+@@ -2468,6 +2484,7 @@ static int http_read_stream(URLContext *h, uint8_t *buf, int size)
+     int reconnect_delay = 0;
+     int reconnect_delay_total = 0;
+     int conn_attempts = 1;
++    uint64_t resume = 0; /* the offset a discarding reconnect has to reach */
+ 
+     if (s->hd && s->end_chunked_post && !s->end_header) {
+         err = http_read_header(h);
+@@ -2494,7 +2511,12 @@ static int http_read_stream(URLContext *h, uint8_t *buf, int size)
+ retry:
+     read_ret = http_buf_read(h, buf, size);
+     while (read_ret < 0) {
++        /* The offset of a requested range does not count from the start of the body,
++         * and an ICY stream has no start to go back to. */
++        bool discard = s->reconnect_discard && !s->end_off &&
++                       !s->request_size && !s->icy_metaint;
+         uint64_t target = h->is_streamed ? 0 : s->off;
++        uint64_t filesize = s->filesize;
+         uint64_t file_end = requested_end(s);
+         /* Unknown length: a clean close is EOF. A transport error still
+          * means bytes are missing, so reconnect can recover it. */
+@@ -2516,7 +2538,7 @@ retry:
+ 
+         if (read_ret == AVERROR_EXIT)
+             break;
+-        if (h->is_streamed && !s->reconnect_streamed)
++        if (h->is_streamed && !s->reconnect_streamed && !discard)
+             break;
+ 
+         if (!(s->reconnect && is_premature) &&
+@@ -2538,6 +2560,8 @@ retry:
+         reconnect_delay_total += reconnect_delay;
+         reconnect_delay = 1 + 2*reconnect_delay;
+         conn_attempts++;
++        if (discard)
++            resume = FFMAX(resume, s->off);
+         seek_ret = http_seek_internal(h, target, SEEK_SET, 1);
+         /* A failed reopen restored the old connection. Keep the reopen error
+          * instead of reading old_hd (which would turn e.g. HTTP 503 into EOF),
+@@ -2554,6 +2578,19 @@ retry:
+             av_log(h, AV_LOG_ERROR, "Failed to reconnect at %"PRIu64".\n", target);
+             return read_ret;
+         }
++        if (discard) {
++            if (filesize != UINT64_MAX && s->filesize != UINT64_MAX && s->filesize != filesize) {
++                ffurl_closep(&s->hd);
++                av_log(h, AV_LOG_ERROR, "The resource changed, cannot resume at %"PRIu64".\n", resume);
++                return AVERROR(EIO);
++            }
++            /* The server ignored the range and sends the whole body. */
++            if (s->http_code == 200)
++                s->off = 0;
++            read_ret = http_discard_until(h, resume);
++            if (read_ret < 0)
++                continue;
++        }
+ 
+         read_ret = http_buf_read(h, buf, size);
+     }
