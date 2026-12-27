@@ -451,7 +451,7 @@ public class NativeProvisionTest {
             final ExecutableBinary ytdlp = new YtDlpBinary();
             final ExecutableBinary botguard = new BotGuardBinary();
             assertNotNull(ytdlp.name, "yt-dlp ships for " + IOTool.platform());
-            assertNotNull(botguard.name, "BotGuard ships for " + IOTool.platform());
+            assumeTrue(botguard.name != null, "BotGuard has no build for " + IOTool.platform());
 
             final Path ytdlpArchive = Files.writeString(this.directory.resolve("yt-dlp-download"), "direct executable");
             final Path ytdlpExecutable = this.directory.resolve(ytdlp.name);
@@ -482,7 +482,7 @@ public class NativeProvisionTest {
             final YtDlpBinary ytdlp = new YtDlpBinary();
             final BotGuardBinary botguard = new BotGuardBinary();
             assertNotNull(ytdlp.name, "yt-dlp ships for " + IOTool.platform());
-            assertNotNull(botguard.name, "BotGuard ships for " + IOTool.platform());
+            assumeTrue(botguard.name != null, "BotGuard has no build for " + IOTool.platform());
             final Path ytdlpDir = Files.createDirectory(this.directory.resolve("yt-dlp"));
             final Path botguardDir = Files.createDirectory(this.directory.resolve("botguard"));
             final Path ytdlpFile = cachedExecutable(ytdlpDir, ytdlp.name,
