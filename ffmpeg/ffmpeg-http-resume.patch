@@ -10,6 +10,9 @@ announces ranges and answers 200 with the whole body.
 diff --git a/doc/protocols.texi b/doc/protocols.texi
 index 03446e2..3d3e425 100644
 --- a/doc/protocols.texi
+diff --git a/doc/protocols.texi b/doc/protocols.texi
+index 03446e2..3d3e425 100644
+--- a/doc/protocols.texi
 +++ b/doc/protocols.texi
 @@ -595,6 +595,11 @@ include specific status codes (e.g. '503') or the strings '4xx' / '5xx'.
  @item reconnect_streamed
@@ -24,18 +27,19 @@ index 03446e2..3d3e425 100644
  Set the maximum delay in seconds after which to give up reconnecting.
  
 diff --git a/libavformat/http.c b/libavformat/http.c
-index c81796b..85aa98e 100644
+index c81796b..c186265 100644
 --- a/libavformat/http.c
 +++ b/libavformat/http.c
-@@ -147,6 +147,7 @@ typedef struct HTTPContext {
+@@ -147,6 +147,8 @@ typedef struct HTTPContext {
      int reconnect_at_eof;
      int reconnect_on_network_error;
      int reconnect_streamed;
 +    int reconnect_discard;
++    int accept_whole; /* a reply from offset 0 also serves a request with a range */
      int reconnect_delay_max;
      char *reconnect_on_http_error;
      int listen;
-@@ -220,6 +221,7 @@ static const AVOption http_options[] = {
+@@ -220,6 +222,7 @@ static const AVOption http_options[] = {
      { "reconnect_on_network_error", "auto reconnect in case of tcp/tls error during connect", OFFSET(reconnect_on_network_error), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, D },
      { "reconnect_on_http_error", "list of http status codes to reconnect on", OFFSET(reconnect_on_http_error), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D },
      { "reconnect_streamed", "auto reconnect streamed / non seekable streams", OFFSET(reconnect_streamed), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, D },
@@ -43,7 +47,16 @@ index c81796b..85aa98e 100644
      { "reconnect_delay_max", "max reconnect delay in seconds after which to give up", OFFSET(reconnect_delay_max), AV_OPT_TYPE_INT, { .i64 = 120 }, 0, UINT_MAX/1000/1000, D },
      { "reconnect_max_retries", "the max number of times to retry a connection", OFFSET(reconnect_max_retries), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, INT_MAX, D },
      { "reconnect_delay_total_max", "max total reconnect delay in seconds after which to give up", OFFSET(reconnect_delay_total_max), AV_OPT_TYPE_INT, { .i64 = 256 }, 0, UINT_MAX/1000/1000, D },
-@@ -2460,6 +2462,20 @@ static int http_buf_read_compressed(URLContext *h, uint8_t *buf, int size)
+@@ -2286,7 +2289,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
+     if (s->new_location)
+         s->off = off;
+ 
+-    if (off != s->off) {
++    if (off != s->off && !(s->accept_whole && s->http_code == 200 && !s->off)) {
+         av_log(h, AV_LOG_ERROR,
+                "Unexpected offset: expected %"PRIu64", got %"PRIu64"\n",
+                off, s->off);
+@@ -2460,6 +2463,20 @@ static int http_buf_read_compressed(URLContext *h, uint8_t *buf, int size)
  
  static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int force_reconnect);
  
@@ -64,7 +77,7 @@ index c81796b..85aa98e 100644
  static int http_read_stream(URLContext *h, uint8_t *buf, int size)
  {
      HTTPContext *s = h->priv_data;
-@@ -2468,6 +2484,7 @@ static int http_read_stream(URLContext *h, uint8_t *buf, int size)
+@@ -2468,6 +2485,7 @@ static int http_read_stream(URLContext *h, uint8_t *buf, int size)
      int reconnect_delay = 0;
      int reconnect_delay_total = 0;
      int conn_attempts = 1;
@@ -72,7 +85,7 @@ index c81796b..85aa98e 100644
  
      if (s->hd && s->end_chunked_post && !s->end_header) {
          err = http_read_header(h);
-@@ -2494,7 +2511,12 @@ static int http_read_stream(URLContext *h, uint8_t *buf, int size)
+@@ -2494,7 +2512,12 @@ static int http_read_stream(URLContext *h, uint8_t *buf, int size)
  retry:
      read_ret = http_buf_read(h, buf, size);
      while (read_ret < 0) {
@@ -85,7 +98,7 @@ index c81796b..85aa98e 100644
          uint64_t file_end = requested_end(s);
          /* Unknown length: a clean close is EOF. A transport error still
           * means bytes are missing, so reconnect can recover it. */
-@@ -2516,7 +2538,7 @@ retry:
+@@ -2516,7 +2539,7 @@ retry:
  
          if (read_ret == AVERROR_EXIT)
              break;
@@ -94,16 +107,20 @@ index c81796b..85aa98e 100644
              break;
  
          if (!(s->reconnect && is_premature) &&
-@@ -2538,6 +2560,8 @@ retry:
+@@ -2538,7 +2561,12 @@ retry:
          reconnect_delay_total += reconnect_delay;
          reconnect_delay = 1 + 2*reconnect_delay;
          conn_attempts++;
 +        if (discard)
 +            resume = FFMAX(resume, s->off);
++        /* A server that ignores the range sends the whole body. */
++        s->accept_whole = discard;
          seek_ret = http_seek_internal(h, target, SEEK_SET, 1);
++        s->accept_whole = 0;
          /* A failed reopen restored the old connection. Keep the reopen error
           * instead of reading old_hd (which would turn e.g. HTTP 503 into EOF),
-@@ -2554,6 +2578,19 @@ retry:
+          * and map a headerless EOF to EIO so unknown-length streams still
+@@ -2554,6 +2582,16 @@ retry:
              av_log(h, AV_LOG_ERROR, "Failed to reconnect at %"PRIu64".\n", target);
              return read_ret;
          }
@@ -113,9 +130,6 @@ index c81796b..85aa98e 100644
 +                av_log(h, AV_LOG_ERROR, "The resource changed, cannot resume at %"PRIu64".\n", resume);
 +                return AVERROR(EIO);
 +            }
-+            /* The server ignored the range and sends the whole body. */
-+            if (s->http_code == 200)
-+                s->off = 0;
 +            read_ret = http_discard_until(h, resume);
 +            if (read_ret < 0)
 +                continue;
