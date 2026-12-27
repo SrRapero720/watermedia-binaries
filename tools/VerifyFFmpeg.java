@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /** Verifies rebuilt natives in their own operating system before they become a release candidate. */
 public final class VerifyFFmpeg {
@@ -124,6 +125,7 @@ public final class VerifyFFmpeg {
 
         // libavformat MUST EMBED THE PINNED libxml2 (ENCODED AS MAJOR*10000+MINOR*100+PATCH, NEVER 2.9.12) AND OpenSSL VERSIONS,
         // AND libavutil NO libcrypto OF ITS OWN (THE OpenSSL NAME OF ITS PROVIDERS)
+        // THE LINKER OF WINDOWS ARM64 PUTS THE TEXT RIGHT AFTER OTHER DATA, SO ONLY ITS END IS A NUL
         final String[] xml = args[1].split("\\.");
         final String expected = Integer.toString(Integer.parseInt(xml[0]) * 10000 + Integer.parseInt(xml[1]) * 100 + Integer.parseInt(xml[2]));
         for (final String component: new String[] { "avformat", "avutil" }) {
@@ -137,7 +139,7 @@ public final class VerifyFFmpeg {
                 if (bytes.contains("OpenSSL")) throw new IllegalStateException("libavutil links a libcrypto of its own");
                 continue;
             }
-            if (!bytes.contains("\0" + expected + "\0") || bytes.contains("\0" + "20912" + "\0"))
+            if (!Pattern.compile("(?<!\\d)" + expected + "\0").matcher(bytes).find() || Pattern.compile("(?<!\\d)20912\0").matcher(bytes).find())
                 throw new IllegalStateException("libavformat does not identify the patched libxml2 version");
             if (!bytes.contains("OpenSSL " + args[2] + " ")) throw new IllegalStateException("libavformat does not identify the patched OpenSSL version");
         }
