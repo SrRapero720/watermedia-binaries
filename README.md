@@ -14,7 +14,7 @@ YouTube, SoundCloud, Facebook and Instagram. Nothing to compile or install, just
 <img src="https://raw.githubusercontent.com/SrRapero720/watermedia-binaries/master/docs/assets/macarm.png" width="64" height="64" alt="macOS Apple Silicon" title="macOS Apple Silicon">
 </p>
 
-Windows on ARM and Android aren't supported.
+Windows on ARM64 works too. Android isn't supported.
 
 <h1 style="color: #EB622B;"><strong>⚖️ LICENSE</strong></h1>
 
