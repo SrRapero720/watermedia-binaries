@@ -85,8 +85,8 @@ if (!$VerifyOnly) {
     $stale = @(foreach ($name in $names) {
         $file = Join-Path $parsed $name
         if (Test-Path -LiteralPath $file) {
-            # ON WINDOWS THE PARSER NAMES ITS TARGETS WITH BACKSLASHES
-            $text = [IO.File]::ReadAllText($file) -replace '(?m)^(// Targeting .*)$', { $_.Groups[1].Value.Replace('\', '/') }
+            # ON WINDOWS THE PARSER NAMES ITS TARGETS WITH BACKSLASHES, AND WRITES THE ONE BEFORE A u AS \u005C
+            $text = [IO.File]::ReadAllText($file) -replace '(?m)^(// Targeting .*)$', { $_.Groups[1].Value.Replace('\u005Cu', '/u').Replace('\', '/') }
             [IO.File]::WriteAllText($file, $text)
             $current = Join-Path $bindings $name
             if ((Test-Path -LiteralPath $current) -and [IO.File]::ReadAllText($current).Replace("`r`n", "`n") -ceq $text) { continue }
