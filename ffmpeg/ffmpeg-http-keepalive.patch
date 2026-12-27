@@ -1,40 +1,193 @@
+Backport to FFmpeg 9.0.3 of FFmpeg PR 26456, as of 1ce1ac9cad:
+https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26456
 HTTP connection reuse for HLS redirects, with its security and reliability
-fixes, backported to FFmpeg 9.0.3. Apply last, after ffmpeg-headers.patch.
+fixes. Apply last of the http patches, after ffmpeg-headers.patch.
 
-FFmpeg 9.0.3 already has "avformat/http: reuse a connection only for the
-host it is connected to" as e7e9e6399c, so this patch does not carry it.
-
-Contents, in order:
-  - avformat/http: send a request again when its kept connection was closed
+Changes of the PR, in order:
+  - avformat/tls: propagate interrupted transport reads to callers
+  - avformat/tls: propagate interrupted transport writes and handshakes
+  - avformat/http: use the auth type of the proxy to answer its challenge
   - avformat/http: drop the compressed input left from an earlier reply
   - avformat/http: reset the ICY interval and Retry-After of every reply
+  - avformat/http: reset the end offset with every new request
+  - avformat/hls: drop the buffered data before reusing a context
+  - avformat/http: keep the cookies of different hosts apart
+  - avformat/hls: share the cookies of playlists and segments
+  - avformat/http: send a request again when its kept connection was closed
   - avformat/http: refuse a reply without a status line
   - avformat/http: do not reuse a connection whose reply was not read to its end
   - avformat/http: open a new connection after a closing reply
+  - avformat/http: check that a kept connection is still open
   - avformat/http: keep the connection to another host for the next request
+  - avformat/http: close the idle connection when requests stop using it
   - avformat/http: keep the connection that answered with a redirect
-  - avformat/http: pass the non-blocking flag through CONNECT tunnels
   - avformat/http: read the rest of a redirect body that already arrived
   - avformat/http: keep the connection of an authentication challenge
-  - avformat/http: close the idle connection when requests stop using it
-  - avformat/http: check that a kept connection is still open
+
+Of the two tls changes only the OpenSSL part is here, the only TLS library
+of this build. The libtls and Secure Transport changes of the PR and its
+test are left out. FFmpeg 9.0.3 already has "avformat/http: reuse a
+connection only for the host it is connected to" as e7e9e6399c.
+
+Changes of FFmpeg master that 9.0.3 lacks and the PR builds on:
+  - 332ead500a avformat/http: clear the status code before each request
+  - 412143cd64 avformat/http: let a caller skip the retries of one request
+  - bc789c337a avformat/http: report when a new connection won't help a failed request
+  - 5488124009 avformat/hls: keep one retry budget after a failed keepalive request
+  - 3d34541443 avformat/http: do not treat HEAD replies and CONNECT tunnels as sized bodies
+  - 922b7592a7 avformat/http: add NONBLOCK support for httpproxy
+  - 17afe2331a avformat/http: drop the old reply when seeking past the end
+  - b77de7cb6f avformat/http: clear the end of a chunked reply for every request
+  - 532622207a avformat/http: do not call inflate() again without new input or output
+  - 5db1e097dc avformat/http: end a read at the end offset with EOF
+  - from faab9c8e56 only what a failed request or seek restores: the offset,
+    the file size, the range end, the chunk size and the close flag of the
+    reply that is read on, and the connections closed after too many cached
+    redirects
 
 diff --git a/doc/protocols.texi b/doc/protocols.texi
-index db299f3b9f..84f4a844fb 100644
+index edb1b1b8d8..03446e2b1e 100644
 --- a/doc/protocols.texi
 +++ b/doc/protocols.texi
-@@ -455,6 +455,9 @@ Set the Referer header. Include 'Referer: URL' header in HTTP request.
+@@ -471,6 +471,9 @@ Set the Referer header. Include 'Referer: URL' header in HTTP request.
  @item multiple_requests
  Use persistent connections if set to 1, default is 0.
  
-+The connection to one other host is kept open as well, so that requests
-+which are redirected to another host do not connect again every time.
++With persistent connections, requests that repeatedly redirect between two
++origins (scheme, host and port) can reuse a connection to each origin.
 +
  @item request_size
  Limit the size of requests made. This is useful for some pathological servers
  that throttle unbounded range requests, as well as when expecting to seek
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index 76ae106c91..b70382a42e 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -665,7 +665,8 @@ static int ensure_playlist(HLSContext *c, struct playlist **pls, const char *url
+ }
+ 
+ static int open_url_keepalive(AVFormatContext *s, AVIOContext **pb,
+-                              const char *url, AVDictionary **options)
++                              const char *url, AVDictionary **options,
++                              int *can_reopen)
+ {
+ #if !CONFIG_HTTP_PROTOCOL
+     return AVERROR_PROTOCOL_NOT_FOUND;
+@@ -674,7 +675,10 @@ static int open_url_keepalive(AVFormatContext *s, AVIOContext **pb,
+     URLContext *uc = ffio_geturlcontext(*pb);
+     av_assert0(uc);
+     (*pb)->eof_reached = 0;
+-    ret = ff_http_do_new_request2(uc, url, options);
++    /* Drop what is left of the previous reply */
++    (*pb)->buf_end = (*pb)->buf_ptr = (*pb)->buffer;
++    (*pb)->pos = 0;
++    ret = ff_http_do_new_request2(uc, url, options, can_reopen);
+     if (ret < 0) {
+         ff_format_io_close(s, pb);
+     }
+@@ -682,6 +686,18 @@ static int open_url_keepalive(AVFormatContext *s, AVIOContext **pb,
+ #endif
+ }
+ 
++/* Store the cookies of a context after its reply, as the next request may be
++ * sent with another one. */
++static int store_cookies(AVFormatContext *s, AVIOContext *pb, AVDictionary **opts)
++{
++    char *cookies = NULL;
++
++    if (!(s->flags & AVFMT_FLAG_CUSTOM_IO))
++        av_opt_get(pb, "cookies", AV_OPT_SEARCH_CHILDREN, (uint8_t **)&cookies);
++
++    return cookies ? av_dict_set(opts, "cookies", cookies, AV_DICT_DONT_STRDUP_VAL) : 0;
++}
++
+ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
+                     AVDictionary **opts, AVDictionary *opts2, int *is_http_out)
+ {
+@@ -734,8 +750,9 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
+     av_dict_copy(&tmp, opts2, 0);
+ 
+     if (is_http && c->http_persistent && *pb) {
+-        ret = open_url_keepalive(c->ctx, pb, url, &tmp);
+-        if (ret == AVERROR_EXIT) {
++        int can_reopen = 1;
++        ret = open_url_keepalive(c->ctx, pb, url, &tmp, &can_reopen);
++        if (ret == AVERROR_EXIT || (ret < 0 && !can_reopen)) {
+             av_dict_free(&tmp);
+             return ret;
+         } else if (ret < 0) {
+@@ -750,16 +767,8 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
+     } else {
+         ret = s->io_open(s, pb, url, AVIO_FLAG_READ, &tmp);
+     }
+-    if (ret >= 0) {
+-        // update cookies on http response with setcookies.
+-        char *new_cookies = NULL;
+-
+-        if (!(s->flags & AVFMT_FLAG_CUSTOM_IO))
+-            av_opt_get(*pb, "cookies", AV_OPT_SEARCH_CHILDREN, (uint8_t**)&new_cookies);
+-
+-        if (new_cookies)
+-            av_dict_set(opts, "cookies", new_cookies, AV_DICT_DONT_STRDUP_VAL);
+-    }
++    if (ret >= 0 && (ret = store_cookies(s, *pb, opts)) < 0)
++        ff_format_io_close(s, pb);
+ 
+     av_dict_free(&tmp);
+ 
+@@ -843,9 +852,21 @@ static int parse_playlist(HLSContext *c, const char *url,
+     int finished = 0;
+ 
+     if (is_http && !in && c->http_persistent && c->playlist_pb) {
++        AVDictionary *opts = NULL;
++        const AVDictionaryEntry *e = NULL;
++        int can_reopen = 1;
++
++        /* The replies to segments may have set newer cookies than this context
++         * knows. With custom I/O they are not stored, so it keeps its own. */
++        if (!(c->ctx->flags & AVFMT_FLAG_CUSTOM_IO))
++            e = av_dict_get(c->avio_opts, "cookies", NULL, 0);
++        if (e && (ret = av_dict_set(&opts, "cookies", e->value, 0)) < 0)
++            return ret;
++
+         in = c->playlist_pb;
+-        ret = open_url_keepalive(c->ctx, &c->playlist_pb, url, NULL);
+-        if (ret == AVERROR_EXIT) {
++        ret = open_url_keepalive(c->ctx, &c->playlist_pb, url, &opts, &can_reopen);
++        av_dict_free(&opts);
++        if (ret == AVERROR_EXIT || (ret < 0 && !can_reopen)) {
+             return ret;
+         } else if (ret < 0) {
+             if (ret != AVERROR_EOF)
+@@ -858,12 +879,11 @@ static int parse_playlist(HLSContext *c, const char *url,
+ 
+     if (!in) {
+         AVDictionary *opts = NULL;
+-        av_dict_copy(&opts, c->avio_opts, 0);
+ 
+         if (c->http_persistent)
+             av_dict_set(&opts, "multiple_requests", "1", 0);
+ 
+-        ret = open_url(c->ctx, &in, url, &opts, NULL, NULL);
++        ret = open_url(c->ctx, &in, url, &c->avio_opts, opts, NULL);
+         av_dict_free(&opts);
+         if (ret < 0)
+             return ret;
+@@ -1171,6 +1191,12 @@ static int parse_playlist(HLSContext *c, const char *url,
+     }
+ 
+ fail:
++    /* only now, as a reconnect while reading may have set newer cookies */
++    if (is_http) {
++        int err = store_cookies(c->ctx, in, &c->avio_opts);
++        if (ret >= 0 && err < 0)
++            ret = err;
++    }
+     av_free(new_url);
+     if (close_in)
+         ff_format_io_close(c->ctx, &in);
 diff --git a/libavformat/http.c b/libavformat/http.c
-index 65247fd425..8098deaa78 100644
+index 21f04eaa9b..c81796b4ed 100644
 --- a/libavformat/http.c
 +++ b/libavformat/http.c
 @@ -72,6 +72,18 @@ typedef enum {
@@ -56,24 +209,42 @@ index 65247fd425..8098deaa78 100644
      unsigned char buffer[BUFFER_SIZE], *buf_ptr, *buf_end;
      int line_count;
      int http_code;
-@@ -244,6 +256,16 @@ void ff_http_init_auth_state(URLContext *dest, const URLContext *src)
+@@ -109,7 +121,7 @@ typedef struct HTTPContext {
+     int is_akamai;
+     int is_mediagateway;
+     char *cookies;          ///< holds newline (\n) delimited Set-Cookie header field values (without the "Set-Cookie: " field name)
+-    /* A dictionary containing cookies keyed by cookie name */
++    /* A dictionary containing cookies keyed by cookie name and domain */
+     AVDictionary *cookie_dict;
+     char *host;
+     int icy;
+@@ -122,6 +134,8 @@ typedef struct HTTPContext {
+     AVDictionary *metadata;
+ #if CONFIG_ZLIB
+     int compressed;
++    /** Set once inflate_stream decompresses the body of this reply. */
++    int inflate_started;
+     z_stream inflate_stream;
+     uint8_t *inflate_buffer;
+ #endif /* CONFIG_ZLIB */
+@@ -246,6 +260,16 @@ void ff_http_init_auth_state(URLContext *dest, const URLContext *src)
             sizeof(HTTPAuthState));
  }
  
-+/* Return non zero if c has data or its end to read now, so that a read does
-+ * not wait for an idle server, also through protocols that ignore
-+ * AVIO_FLAG_NONBLOCK. */
-+static int http_readable(URLContext *c)
++/* A request we can resend on a fresh connection if the kept one fails. */
++static int http_can_retry_request(const URLContext *h)
 +{
-+    struct pollfd p = { .fd = ffurl_get_file_handle(c), .events = POLLIN };
++    const HTTPContext *s = h->priv_data;
 +
-+    return p.fd >= 0 && poll(&p, 1, 0) > 0;
++    return !(h->flags & AVIO_FLAG_WRITE) && !s->post_data &&
++           (!s->method || !strcmp(s->method, "GET") ||
++            !strcmp(s->method, "HEAD"));
 +}
 +
  static int http_open_cnx_internal(URLContext *h, AVDictionary **options)
  {
      const char *path, *proxy_path, *lower_proto = "tcp", *local_path;
-@@ -252,7 +274,7 @@ static int http_open_cnx_internal(URLContext *h, AVDictionary **options)
+@@ -254,7 +278,7 @@ static int http_open_cnx_internal(URLContext *h, AVDictionary **options)
      char hostname[1024], hoststr[1024], proto[10], tmp_host[1024];
      char auth[1024], proxyauth[1024] = "";
      char path1[MAX_URL_SIZE], sanitized_path[MAX_URL_SIZE + 1];
@@ -82,7 +253,14 @@ index 65247fd425..8098deaa78 100644
      int port, use_proxy, err = 0;
      HTTPContext *s = h->priv_data;
  
-@@ -337,11 +359,41 @@ static int http_open_cnx_internal(URLContext *h, AVDictionary **options)
+@@ -333,15 +357,57 @@ static int http_open_cnx_internal(URLContext *h, AVDictionary **options)
+         ff_url_join(urlbuf, sizeof(urlbuf), proto, NULL, hostname, port, "%s",
+                     path1);
+         path = urlbuf;
++        /* Key the connection by the effective port without changing Host. */
++        ff_url_join(tmp_host, sizeof(tmp_host), NULL, NULL, hostname, port,
++                    NULL);
+         av_url_split(NULL, 0, proxyauth, sizeof(proxyauth),
                       hostname, sizeof(hostname), &port, NULL, 0, proxy_path);
      }
  
@@ -94,14 +272,18 @@ index 65247fd425..8098deaa78 100644
 +     * ends is only as certain as its origin states it, so the connection
 +     * is only used for the origin that its path names. */
 +    ff_url_join(buf, sizeof(buf), lower_proto, NULL, hostname, port,
-+                use_proxy ? "/%s" : NULL, hoststr);
++                use_proxy ? "/%s" : NULL, tmp_host);
 +
 +    /* Requests that are redirected to another host alternate between two
 +     * hosts, so the connection to the other one is kept for its next
-+     * request. A connection is only used for the host it leads to. */
++     * request. A connection is only used for the host it leads to, and a
++     * request that cannot be sent again does not risk the idle one, which
++     * the server may close before the request arrives. */
 +    if (s->hd_idle && !strcmp(s->hd_idle->filename, buf)) {
 +        FFSWAP(URLContext *, s->hd, s->hd_idle);
 +        s->idle_used = 1;
++        if (!http_can_retry_request(h))
++            ffurl_closep(&s->hd);
 +    } else if (s->hd && strcmp(s->hd->filename, buf)) {
 +        ffurl_closep(&s->hd_idle);
 +        FFSWAP(URLContext *, s->hd, s->hd_idle);
@@ -109,9 +291,10 @@ index 65247fd425..8098deaa78 100644
 +    }
 +
 +    /* A kept connection that the server closed reads its end at once. The
-+     * replies to uploads without post data are not read, so their unread
-+     * rest comes first and is dropped. */
-+    for (int left = BUFFER_SIZE; s->hd && http_readable(s->hd);) {
++     * replies to uploads that only write and have no post data are not
++     * read, so their unread rest comes first and is dropped, as
++     * http_shutdown() does. */
++    for (int left = BUFFER_SIZE; s->hd;) {
 +        int len;
 +
 +        s->hd->flags |= AVIO_FLAG_NONBLOCK;
@@ -119,26 +302,40 @@ index 65247fd425..8098deaa78 100644
 +        s->hd->flags &= ~AVIO_FLAG_NONBLOCK;
 +        if (len == AVERROR(EAGAIN))
 +            break;
++        if (len == AVERROR_EXIT) {
++            err = len;
++            goto end;
++        }
 +        if (len <= 0 || (left -= len) <= 0 ||
-+            !(h->flags & AVIO_FLAG_WRITE) || s->post_data)
++            (h->flags & AVIO_FLAG_READ) || s->post_data)
 +            ffurl_closep(&s->hd);
 +    }
  
 +    s->reused = !!s->hd;
      if (!s->hd) {
-         s->nb_connections++;
-         err = ffurl_open_whitelist(&s->hd, buf, AVIO_FLAG_READ_WRITE,
-@@ -430,6 +482,113 @@ static int redirect_cache_set(HTTPContext *s, const char *source, const char *de
+         if (!strcmp(proto, "https")) {
+             err = http_tls_options(s, options);
+@@ -435,23 +501,157 @@ static int redirect_cache_set(HTTPContext *s, const char *source, const char *de
      return 0;
  }
  
+-/* return non zero if error */
+-static int http_open_cnx(URLContext *h, AVDictionary **options)
++/* Return non zero if the reply ends with its header, whatever it states: a
++ * reply to HEAD, or a 204 or 304 reply. */
++static int http_no_body(const HTTPContext *s)
++{
++    return (s->method && !av_strcasecmp(s->method, "HEAD")) ||
++           s->http_code == 204 || s->http_code == 304;
++}
++
 +/**
 + * Skip the body of a reply that is answered with another request, so that
 + * its connection can carry that request. This only uses the data that
 + * arrived until now, as waiting for more could stall on a broken server.
 + *
 + * @return non zero if the body was skipped, 0 if the connection has to be
-+ *         closed instead
++ *         closed instead, AVERROR_EXIT if reading was interrupted
 + */
 +static int http_skip_body(URLContext *h)
 +{
@@ -146,15 +343,20 @@ index 65247fd425..8098deaa78 100644
 +    const uint8_t *p, *end;
 +    uint64_t size = 0;
 +
-+    /* The body of an upload may not have been sent yet, and the length of
-+     * a partial reply is that of its range. */
-+    if (s->willclose || ((h->flags & AVIO_FLAG_WRITE) && !s->post_data) ||
++    /* A request that cannot be sent again, like an upload whose body may not
++     * have been sent yet, does not risk a connection that the server may
++     * close before the request arrives. The length of a partial reply is
++     * that of its range. */
++    if (s->willclose || !http_can_retry_request(h) ||
 +        s->filesize_from_content_range != UINT64_MAX)
 +        return 0;
 +
++    /* a reply without a body ends with its header, whatever it states */
++    if (http_no_body(s))
++        return s->buf_ptr == s->buf_end;
++
 +    if (s->chunksize == UINT64_MAX) {
-+        /* a HEAD reply states the length of a body it does not carry */
-+        size = s->method && !av_strcasecmp(s->method, "HEAD") ? 0 : s->filesize;
++        size = s->filesize;
 +        if (size > BUFFER_SIZE)
 +            return 0;
 +    }
@@ -173,13 +375,13 @@ index 65247fd425..8098deaa78 100644
 +                break;
 +            len = FFMIN(len, size - (s->buf_end - s->buf_ptr));
 +        }
-+        if (!http_readable(s->hd))
-+            break;
 +        s->hd->flags |= AVIO_FLAG_NONBLOCK;
 +        len = ffurl_read(s->hd, s->buf_end, len);
 +        s->hd->flags &= ~AVIO_FLAG_NONBLOCK;
 +        if (len == AVERROR(EAGAIN))
 +            break;
++        if (len == AVERROR_EXIT)
++            return len;
 +        if (len <= 0)
 +            return 0;
 +        s->buf_end += len;
@@ -194,15 +396,15 @@ index 65247fd425..8098deaa78 100644
 +    } else {
 +        for (;;) {
 +            const uint8_t *eol = memchr(p, '\n', end - p), *digits = p;
-+            uint64_t size = 0;
++            uint64_t chunk = 0;
 +
 +            if (!eol)
 +                return 0;
 +            for (; p < eol && av_isxdigit(*p); p++) {
-+                if (size >> 60)
++                if (chunk >> 60)
 +                    return 0;
-+                size = size * 16 + (av_isdigit(*p) ? *p - '0' :
-+                                                     av_tolower(*p) - 'a' + 10);
++                chunk = chunk * 16 + (av_isdigit(*p) ? *p - '0' :
++                                                       av_tolower(*p) - 'a' + 10);
 +            }
 +            if (p == digits)
 +                return 0;
@@ -212,13 +414,13 @@ index 65247fd425..8098deaa78 100644
 +            if (p < eol && *p != ';' && (*p != '\r' || p + 1 != eol))
 +                return 0;
 +            p = eol + 1;
-+            if (!size)
++            if (!chunk)
 +                break;
 +            /* the chunk data and its CRLF */
-+            if (size > (uint64_t)(end - p) || end - p - size < 2 ||
-+                p[size] != '\r' || p[size + 1] != '\n')
++            if (chunk > (uint64_t)(end - p) || end - p - chunk < 2 ||
++                p[chunk] != '\r' || p[chunk + 1] != '\n')
 +                return 0;
-+            p += size + 2;
++            p += chunk + 2;
 +        }
 +        /* the trailer section ends with an empty line */
 +        for (;;) {
@@ -239,14 +441,26 @@ index 65247fd425..8098deaa78 100644
 +    return 1;
 +}
 +
- /* return non zero if error */
- static int http_open_cnx(URLContext *h, AVDictionary **options)
++static int take_skip_open_retries(AVDictionary **options)
++{
++    if (!options || !av_dict_get(*options, FF_HTTP_SKIP_OPEN_RETRIES, NULL, 0))
++        return 0;
++    av_dict_set(options, FF_HTTP_SKIP_OPEN_RETRIES, NULL, 0);
++    return 1;
++}
++
++/* Return non zero if error. With skip_retries, a failed request is not
++ * retried. */
++static int http_open_cnx(URLContext *h, AVDictionary **options, int skip_retries)
  {
-@@ -439,8 +598,11 @@ static int http_open_cnx(URLContext *h, AVDictionary **options)
+     HTTPAuthType cur_auth_type, cur_proxy_auth_type;
+     HTTPContext *s = h->priv_data;
+     int ret, conn_attempts = 1, auth_attempts = 0, redirects = 0;
      int reconnect_delay = 0;
      int reconnect_delay_total = 0;
-     uint64_t off;
-+    int had_idle = !!s->hd_idle;
+-    uint64_t off;
++    uint64_t off = s->off;
++    uint64_t filesize = s->filesize;
      char *cached;
  
 +    s->idle_used = 0;
@@ -254,8 +468,22 @@ index 65247fd425..8098deaa78 100644
  redo:
  
      cached = redirect_cache_get(s);
-@@ -463,8 +625,27 @@ redo:
-     cur_proxy_auth_type = s->auth_state.auth_type;
+     if (cached) {
+-        if (redirects++ >= s->max_redirects)
+-            return AVERROR(EIO);
++        if (redirects++ >= s->max_redirects) {
++            ret = AVERROR(EIO);
++            goto fail;
++        }
+ 
+         av_free(s->location);
+         s->location = av_strdup(cached);
+@@ -465,12 +665,32 @@ redo:
+     av_dict_copy(options, s->chained_options, 0);
+ 
+     cur_auth_type       = s->auth_state.auth_type;
+-    cur_proxy_auth_type = s->auth_state.auth_type;
++    cur_proxy_auth_type = s->proxy_auth_state.auth_type;
  
      off = s->off;
 +    s->http_code   = 0;
@@ -263,14 +491,16 @@ index 65247fd425..8098deaa78 100644
 +    s->retry_after = 0;
      ret = http_open_cnx_internal(h, options);
      if (ret < 0) {
+-        if (!http_should_reconnect(s, ret) ||
++        if (ret == AVERROR_EXIT)
++            goto fail;
++
 +        /* A kept connection that the server closed while it was idle fails
 +         * the request before any reply arrives. Send the request once more
-+         * on a new connection, unless sending it twice could have side
-+         * effects. */
-+        if (s->reused && !s->http_code && ret != AVERROR_EXIT &&
-+            !(h->flags & AVIO_FLAG_WRITE) && !s->post_data &&
-+            (!s->method || !strcmp(s->method, "GET") ||
-+             !strcmp(s->method, "HEAD"))) {
++         * on a new connection, unless the caller skips its retries or sending
++         * it twice could have side effects. */
++        if (!skip_retries && s->reused && !s->http_code &&
++            http_can_retry_request(h)) {
 +            av_log(h, AV_LOG_VERBOSE, "Kept connection failed: %s, "
 +                   "opening a new one.\n", av_err2str(ret));
 +            s->nb_reconnects++;
@@ -279,94 +509,129 @@ index 65247fd425..8098deaa78 100644
 +            goto redo;
 +        }
 +
-         if (!http_should_reconnect(s, ret) ||
++        if (skip_retries || !http_should_reconnect(s, ret) ||
              reconnect_delay > s->reconnect_delay_max ||
              (s->reconnect_max_retries >= 0 && conn_attempts > s->reconnect_max_retries) ||
-@@ -500,7 +681,8 @@ redo:
+             reconnect_delay_total > s->reconnect_delay_total_max)
+@@ -505,7 +725,10 @@ redo:
      if (s->http_code == 401) {
          if ((cur_auth_type == HTTP_AUTH_NONE || s->auth_state.stale) &&
              s->auth_state.auth_type != HTTP_AUTH_NONE && auth_attempts < 4) {
 -            ffurl_closep(&s->hd);
-+            if (!http_skip_body(h))
++            if ((ret = http_skip_body(h)) < 0)
++                goto fail;
++            if (!ret)
 +                ffurl_closep(&s->hd);
              goto redo;
          } else
              goto fail;
-@@ -508,7 +690,8 @@ redo:
+@@ -513,7 +736,10 @@ redo:
      if (s->http_code == 407) {
          if ((cur_proxy_auth_type == HTTP_AUTH_NONE || s->proxy_auth_state.stale) &&
              s->proxy_auth_state.auth_type != HTTP_AUTH_NONE && auth_attempts < 4) {
 -            ffurl_closep(&s->hd);
-+            if (!http_skip_body(h))
++            if ((ret = http_skip_body(h)) < 0)
++                goto fail;
++            if (!ret)
 +                ffurl_closep(&s->hd);
              goto redo;
          } else
              goto fail;
-@@ -517,7 +700,8 @@ redo:
+@@ -522,9 +748,14 @@ redo:
           s->http_code == 303 || s->http_code == 307 || s->http_code == 308) &&
          s->new_location) {
          /* url moved, get next */
 -        ffurl_closep(&s->hd);
-+        if (!http_skip_body(h))
+-        if (redirects++ >= s->max_redirects)
+-            return AVERROR(EIO);
++        if ((ret = http_skip_body(h)) < 0)
++            goto fail;
++        if (!ret)
 +            ffurl_closep(&s->hd);
-         if (redirects++ >= s->max_redirects)
-             return AVERROR(EIO);
++        if (redirects++ >= s->max_redirects) {
++            ret = AVERROR(EIO);
++            goto fail;
++        }
  
-@@ -540,12 +724,16 @@ redo:
-         auth_attempts         = 0;
-         goto redo;
-     }
-+    /* The idle connection is kept while requests come back to its host. */
-+    if (had_idle && !s->idle_used)
-+        ffurl_closep(&s->hd_idle);
-     return 0;
+         if (!s->expires) {
+             s->expires = (s->http_code == 301 || s->http_code == 308) ? INT64_MAX : -1;
+@@ -549,46 +780,54 @@ redo:
  
  fail:
      s->off = off;
++    s->filesize = filesize;
      if (s->hd)
          ffurl_closep(&s->hd);
 +    ffurl_closep(&s->hd_idle);
      if (ret < 0)
          return ret;
      return ff_http_averror(s->http_code, AVERROR(EIO));
-@@ -561,7 +749,7 @@ int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **opts)
+ }
+ 
+ int ff_http_do_new_request(URLContext *h, const char *uri) {
+-    return ff_http_do_new_request2(h, uri, NULL);
++    return ff_http_do_new_request2(h, uri, NULL, NULL);
++}
++
++/* Return non zero if the URLs a and b name the same origin: the same scheme,
++ * host and port, whose default is that of the scheme. */
++static int same_origin(const char *a, const char *b)
++{
++    char proto[2][10], hostname[2][1024];
++    int port[2];
++
++    for (int i = 0; i < 2; i++) {
++        av_url_split(proto[i], sizeof(proto[i]), NULL, 0,
++                     hostname[i], sizeof(hostname[i]), &port[i],
++                     NULL, 0, i ? b : a);
++        if (port[i] < 0)
++            port[i] = strcmp(proto[i], "https") ? 80 : 443;
++    }
++    return !strcmp(proto[0], proto[1]) && !strcmp(hostname[0], hostname[1]) &&
++           port[0] == port[1];
+ }
+ 
+-int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **opts)
++int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **opts,
++                            int *can_reopen)
+ {
+     HTTPContext *s = h->priv_data;
      AVDictionary *options = NULL;
-     int ret;
-     char hostname1[1024], hostname2[1024], proto1[10], proto2[10];
+-    int ret;
+-    char hostname1[1024], hostname2[1024], proto1[10], proto2[10];
 -    int port1, port2;
-+    int port1, port2, other_host;
++    int ret, other_origin;
  
      if (!h->prot ||
          !(!strcmp(h->prot->name, "http") ||
-@@ -579,12 +767,21 @@ int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **opts)
-                proto1, proto2);
+           !strcmp(h->prot->name, "https")))
          return AVERROR(EINVAL);
-     }
+ 
+-    av_url_split(proto1, sizeof(proto1), NULL, 0,
+-                 hostname1, sizeof(hostname1), &port1,
+-                 NULL, 0, s->location);
+-    av_url_split(proto2, sizeof(proto2), NULL, 0,
+-                 hostname2, sizeof(hostname2), &port2,
+-                 NULL, 0, uri);
+-    if (strcmp(proto1, proto2) != 0) {
+-        av_log(h, AV_LOG_INFO, "Cannot reuse HTTP connection for different protocol %s vs %s\n",
+-               proto1, proto2);
+-        return AVERROR(EINVAL);
+-    }
 -    if (port1 != port2 || strncmp(hostname1, hostname2, sizeof(hostname2)) != 0) {
 -        av_log(h, AV_LOG_INFO, "Cannot reuse HTTP connection for different host: %s:%d != %s:%d\n",
 -            hostname1, port1,
 -            hostname2, port2
 -        );
--        return AVERROR(EINVAL);
-+
-+    /* Callers check the hosts that they open, so only the hosts that the
++    /* Callers check the origins that they open, so only the origins that the
 +     * previous request named and was redirected to are served here. */
-+    other_host = port1 != port2 || strcmp(hostname1, hostname2);
-+    if (other_host) {
-+        char hostname3[1024];
-+        int port3;
-+
-+        av_url_split(NULL, 0, NULL, 0, hostname3, sizeof(hostname3), &port3,
-+                     NULL, 0, s->uri);
-+        if (port3 != port2 || strcmp(hostname3, hostname2)) {
-+            av_log(h, AV_LOG_INFO, "Cannot reuse HTTP connection for different host: %s:%d != %s:%d\n",
-+                   hostname1, port1, hostname2, port2);
-+            return AVERROR(EINVAL);
-+        }
++    other_origin = !same_origin(s->location, uri);
++    if (other_origin && !same_origin(s->uri, uri)) {
++        av_log(h, AV_LOG_INFO, "Cannot reuse HTTP connection for a different origin\n");
+         return AVERROR(EINVAL);
      }
  
-     if (!s->end_chunked_post) {
-@@ -593,8 +790,28 @@ int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **opts)
+@@ -598,13 +837,33 @@ int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **opts)
              return ret;
      }
  
@@ -381,32 +646,239 @@ index 65247fd425..8098deaa78 100644
 +    if (s->hd && !(h->flags & AVIO_FLAG_WRITE)) {
 +        int done = s->buf_ptr == s->buf_end;
 +
-+        if (s->chunksize != UINT64_MAX)
-+            done &= s->chunkend;
-+        else if (!s->method || av_strcasecmp(s->method, "HEAD"))
-+            done &= s->off == (s->range_end ? s->range_end : s->filesize);
++        if (!http_no_body(s))
++            done &= s->chunksize != UINT64_MAX ? s->chunkend :
++                    s->off == (s->range_end ? s->range_end : s->filesize);
 +        if (!done)
 +            ffurl_closep(&s->hd);
 +    }
 +
-+    /* Restart the authentication process with another host, as a redirect
++    /* Restart the authentication process with another origin, as a redirect
 +     * to it does. */
-+    if (other_host)
++    if (other_origin)
 +        memset(&s->auth_state, 0, sizeof(s->auth_state));
  
      s->end_chunked_post = 0;
      s->chunkend      = 0;
-@@ -993,6 +1210,9 @@ static int parse_content_encoding(URLContext *h, const char *p)
+     s->range_end     = 0;
+     s->off           = 0;
++    s->end_off       = 0;
+     s->icy_data_read = 0;
+ 
+     av_free(s->location);
+@@ -617,11 +876,31 @@ int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **opts)
+     if (!s->uri)
+         return AVERROR(ENOMEM);
+ 
++    if (opts) {
++        const AVDictionaryEntry *proxy = av_dict_get(*opts, "http_proxy", NULL,
++                                                     AV_DICT_MATCH_CASE);
++
++        /* The TLS URL identifies the server but does not include its CONNECT
++         * proxy, so both connections are dropped when the proxy changes. */
++        if (proxy && (!s->http_proxy || strcmp(s->http_proxy, proxy->value))) {
++            ffurl_closep(&s->hd);
++            ffurl_closep(&s->hd_idle);
++        }
++    }
+     if ((ret = av_opt_set_dict(s, opts)) < 0)
+         return ret;
+ 
+     av_log(s, AV_LOG_INFO, "Opening \'%s\' for %s\n", uri, h->flags & AVIO_FLAG_WRITE ? "writing" : "reading");
+-    ret = http_open_cnx(h, &options);
++    int skip_retries = take_skip_open_retries(opts);
++    int prior_reconnects = s->nb_reconnects;
++    ret = http_open_cnx(h, &options, skip_retries);
++    /* A new caller request, not a range continuation, retires an unused slot. */
++    if (ret >= 0 && !s->idle_used)
++        ffurl_closep(&s->hd_idle);
++    if (ret < 0 && can_reopen &&
++        (skip_retries || s->nb_reconnects != prior_reconnects ||
++         (s->http_code >= 400 && http_should_reconnect(s, ret))))
++        *can_reopen = 0;
+     av_dict_free(&options);
+     return ret;
+ }
+@@ -809,6 +1088,7 @@ static int http_open(URLContext *h, const char *uri, int flags,
+                      AVDictionary **options)
+ {
+     HTTPContext *s = h->priv_data;
++    int skip_retries = take_skip_open_retries(options);
+     int ret;
+ 
+     if( s->seekable == 1 )
+@@ -859,7 +1139,7 @@ static int http_open(URLContext *h, const char *uri, int flags,
+     if (s->listen) {
+         return http_listen(h, uri, flags, options);
+     }
+-    ret = http_open_cnx(h, options);
++    ret = http_open_cnx(h, options, skip_retries);
+ bail_out:
+     if (ret < 0) {
+         av_dict_free(&s->chained_options);
+@@ -997,12 +1277,6 @@ static int parse_content_encoding(URLContext *h, const char *p)
+         HTTPContext *s = h->priv_data;
  
          s->compressed = 1;
-         inflateEnd(&s->inflate_stream);
-+        /* Input left from an earlier reply is not part of this one. */
-+        s->inflate_stream.next_in  = NULL;
-+        s->inflate_stream.avail_in = 0;
-         if (inflateInit2(&s->inflate_stream, 32 + 15) != Z_OK) {
-             av_log(h, AV_LOG_WARNING, "Error during zlib initialisation: %s\n",
-                    s->inflate_stream.msg);
-@@ -1318,6 +1538,10 @@ static int process_line(URLContext *h, char *line, int line_count, int *parsed_h
+-        inflateEnd(&s->inflate_stream);
+-        if (inflateInit2(&s->inflate_stream, 32 + 15) != Z_OK) {
+-            av_log(h, AV_LOG_WARNING, "Error during zlib initialisation: %s\n",
+-                   s->inflate_stream.msg);
+-            return AVERROR(ENOSYS);
+-        }
+         if (zlibCompileFlags() & (1 << 17)) {
+             av_log(h, AV_LOG_WARNING,
+                    "Your zlib was compiled without gzip support.\n");
+@@ -1136,8 +1410,9 @@ static int parse_cookie(HTTPContext *s, const char *p, const char *host,
+ {
+     AVDictionary *new_params = NULL;
+     const AVDictionaryEntry *e, *cookie_entry;
+-    char *eql, *name, *value;
+-    int len;
++    const char *domain, *site;
++    char *key, *value;
++    int len, host_only, ret = 0;
+ 
+     // ensure the cookie is parsable
+     if (parse_set_cookie(p, &new_params)) {
+@@ -1152,6 +1427,20 @@ static int parse_cookie(HTTPContext *s, const char *p, const char *host,
+         return -1;
+     }
+ 
++    // Cookies are told apart by their name and domain, or the host of one
++    // without a domain. The path of RFC 6265 5.3 is left out, as a cookie
++    // without a path is sent to every path here, not to its default path.
++    domain    = cookie_domain(new_params);
++    host_only = host && !domain;
++    e         = av_dict_get(new_params, "@hostonly", NULL, 0);
++    site      = domain ? domain : host ? host : e ? e->value : s->host;
++    // a proxy tunnel and a listening server have no host
++    key       = av_asprintf("%s;%s", cookie_entry->key, site ? site : "");
++    if (!key) {
++        av_dict_free(&new_params);
++        return AVERROR(ENOMEM);
++    }
++
+     // ensure the cookie is not expired or older than an existing value
+     if ((e = av_dict_get(new_params, "expires", NULL, 0)) && e->value) {
+         struct tm new_tm = {0};
+@@ -1160,12 +1449,13 @@ static int parse_cookie(HTTPContext *s, const char *p, const char *host,
+ 
+             // if the cookie has already expired ignore it
+             if (av_timegm(&new_tm) < av_gettime() / 1000000) {
++                av_free(key);
+                 av_dict_free(&new_params);
+                 return 0;
+             }
+ 
+-            // only replace an older cookie with the same name
+-            e2 = av_dict_get(*cookies, cookie_entry->key, NULL, 0);
++            // only replace an older cookie with the same name and domain
++            e2 = av_dict_get(*cookies, key, NULL, 0);
+             if (e2 && e2->value) {
+                 AVDictionary *old_params = NULL;
+                 if (!parse_set_cookie(p, &old_params)) {
+@@ -1174,6 +1464,7 @@ static int parse_cookie(HTTPContext *s, const char *p, const char *host,
+                         struct tm old_tm = {0};
+                         if (!parse_http_date(e->value, &old_tm)) {
+                             if (av_timegm(&new_tm) < av_timegm(&old_tm)) {
++                                av_free(key);
+                                 av_dict_free(&new_params);
+                                 av_dict_free(&old_params);
+                                 return -1;
+@@ -1185,29 +1476,34 @@ static int parse_cookie(HTTPContext *s, const char *p, const char *host,
+             }
+         }
+     }
+-    const char *domain = host ? cookie_domain(new_params) : NULL;
+-    int host_only = host && !domain;
+-    if (domain && !host_in_cookie_domain(host, domain)) {
++    if (host && domain && !host_in_cookie_domain(host, domain)) {
+         av_log(s, AV_LOG_WARNING, "Ignoring cookie for domain %s set by %s\n", domain, host);
++        av_free(key);
+         av_dict_free(&new_params);
+         return 0;
+     }
+-    av_dict_free(&new_params);
+ 
+-    // duplicate the cookie name (dict will dupe the value)
+-    if (!(eql = strchr(p, '='))) return AVERROR(EINVAL);
+-    if (!(name = av_strndup(p, eql - p))) return AVERROR(ENOMEM);
++    // A cookie that was passed without a domain is bound to its host, so a
++    // reply of that host replaces it even if the new cookie names a domain.
++    if (host && domain) {
++        char *host_key = av_asprintf("%s;%s", cookie_entry->key, host);
++
++        ret = host_key ? av_dict_set(cookies, host_key, NULL, AV_DICT_DONT_STRDUP_KEY) :
++                         AVERROR(ENOMEM);
++    }
++    av_dict_free(&new_params);
+ 
+     // add the cookie to the dictionary
+-    len = strlen(eql);
+-    while (len && strchr(WHITESPACES, eql[len - 1]))
++    len = strlen(p);
++    while (len && strchr(WHITESPACES, p[len - 1]))
+         len--;
+-    value = av_asprintf("%.*s%s%s", len, eql, host_only ? "; @hostonly=" : "", host_only ? host : "");
+-    if (!value) {
+-        av_free(name);
++    value = av_asprintf("%.*s%s%s", len, p, host_only ? "; @hostonly=" : "", host_only ? host : "");
++    if (!value || ret < 0) {
++        av_free(key);
++        av_free(value);
+         return AVERROR(ENOMEM);
+     }
+-    av_dict_set(cookies, name, value, AV_DICT_DONT_STRDUP_KEY | AV_DICT_DONT_STRDUP_VAL);
++    av_dict_set(cookies, key, value, AV_DICT_DONT_STRDUP_KEY | AV_DICT_DONT_STRDUP_VAL);
+ 
+     return 0;
+ }
+@@ -1262,7 +1558,7 @@ static int cookie_string(AVDictionary *dict, char **cookies)
+ 
+     // determine how much memory is needed for the cookies string
+     while ((e = av_dict_iterate(dict, e)))
+-        len += strlen(e->key) + strlen(e->value) + 1;
++        len += strlen(e->value) + 1;
+ 
+     // reallocate the cookies
+     e = NULL;
+@@ -1273,7 +1569,7 @@ static int cookie_string(AVDictionary *dict, char **cookies)
+ 
+     // write out the cookies
+     while ((e = av_dict_iterate(dict, e)))
+-        av_strlcatf(*cookies, len, "%s%s\n", e->key, e->value);
++        av_strlcatf(*cookies, len, "%s\n", e->value);
+ 
+     return 0;
+ }
+@@ -1314,6 +1610,25 @@ static void parse_cache_control(HTTPContext *s, const char *p)
+     }
+ }
+ 
++/* Return non zero if the comma separated list p, which ends with its line,
++ * holds token, ignoring case. */
++static int has_token(const char *p, const char *token)
++{
++    size_t len = strlen(token);
++
++    while (*p && *p != '\r' && *p != '\n') {
++        p += strspn(p, " \t,");
++        if (!av_strncasecmp(p, token, len)) {
++            const char *end = p + len + strspn(p + len, " \t");
++
++            if (!*end || strchr(",\r\n", *end))
++                return 1;
++        }
++        p += strcspn(p, ",\r\n");
++    }
++    return 0;
++}
++
+ static int process_line(URLContext *h, char *line, int line_count, int *parsed_http_code)
+ {
+     HTTPContext *s = h->priv_data;
+@@ -1323,6 +1638,10 @@ static int process_line(URLContext *h, char *line, int line_count, int *parsed_h
  
      /* end of header */
      if (line[0] == '\0') {
@@ -417,15 +889,233 @@ index 65247fd425..8098deaa78 100644
          s->end_header = 1;
          return 0;
      }
-@@ -1894,6 +2118,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
+@@ -1416,9 +1735,19 @@ static int process_line(URLContext *h, char *line, int line_count, int *parsed_h
+         if (!av_strcasecmp(tag, "Location")) {
+             if ((ret = parse_location(s, p)) < 0)
+                 return ret;
+-        } else if (!av_strcasecmp(tag, "Content-Length") &&
+-                   s->filesize == UINT64_MAX) {
+-            s->filesize = strtoull(p, NULL, 10);
++        } else if (!av_strcasecmp(tag, "Content-Length")) {
++            char *end;
++            uint64_t len = strtoull(p, &end, 10);
++
++            /* A length that is no number, that disagrees with another one or
++             * that comes with chunked encoding leaves the end of the reply
++             * unsure, so its connection is not used again. */
++            if (!av_isdigit(*p) || end[strspn(end, " \t")] || len == UINT64_MAX ||
++                s->chunksize != UINT64_MAX ||
++                (s->filesize != UINT64_MAX && len != s->filesize))
++                s->willclose = 1;
++            if (s->chunksize == UINT64_MAX && s->filesize == UINT64_MAX)
++                s->filesize = len;
+         } else if (!av_strcasecmp(tag, "Content-Range")) {
+             if ((ret = parse_content_range(h, p)) < 0)
+                 return ret;
+@@ -1426,10 +1755,16 @@ static int process_line(URLContext *h, char *line, int line_count, int *parsed_h
+                    !strncmp(p, "bytes", 5) &&
+                    s->seekable == -1) {
+             h->is_streamed = 0;
+-        } else if (!av_strcasecmp(tag, "Transfer-Encoding") &&
+-                   !av_strncasecmp(p, "chunked", 7)) {
+-            s->filesize  = UINT64_MAX;
+-            s->chunksize = 0;
++        } else if (!av_strcasecmp(tag, "Transfer-Encoding")) {
++            /* Only chunked encoding alone states where the reply ends, and
++             * a length besides it does not apply. */
++            if (av_strncasecmp(p, "chunked", 7) || p[7 + strspn(p + 7, " \t")] ||
++                s->chunksize != UINT64_MAX || s->filesize != UINT64_MAX)
++                s->willclose = 1;
++            if (!av_strncasecmp(p, "chunked", 7)) {
++                s->filesize  = UINT64_MAX;
++                s->chunksize = 0;
++            }
+         } else if (!av_strcasecmp(tag, "WWW-Authenticate")) {
+             ff_http_auth_handle_header(&s->auth_state, tag, p);
+         } else if (!av_strcasecmp(tag, "Authentication-Info")) {
+@@ -1437,7 +1772,7 @@ static int process_line(URLContext *h, char *line, int line_count, int *parsed_h
+         } else if (!av_strcasecmp(tag, "Proxy-Authenticate")) {
+             ff_http_auth_handle_header(&s->proxy_auth_state, tag, p);
+         } else if (!av_strcasecmp(tag, "Connection")) {
+-            if (!av_strcasecmp(p, "close"))
++            if (has_token(p, "close"))
+                 s->willclose = 1;
+         } else if (!av_strcasecmp(tag, "Server")) {
+             if (!av_strcasecmp(p, "AkamaiGHost")) {
+@@ -1764,8 +2099,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
+              * WWW-Authenticate header, or an 100 continue if no auth actually
+              * is needed. */
+             if (auth && *auth &&
+-                s->auth_state.auth_type == HTTP_AUTH_NONE &&
+-                s->http_code != 401)
++                s->auth_state.auth_type == HTTP_AUTH_NONE)
+                 send_expect_100 = 1;
+         }
+     }
+@@ -1807,9 +2141,26 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
+     if (send_expect_100 && !has_header(s->headers, "\r\nExpect: "))
+         av_bprintf(&request, "Expect: 100-continue\r\n");
+ 
+-    if (!has_header(s->headers, "\r\nConnection: ")) {
++    if (!has_header(s->headers, "\r\nConnection:")) {
+         keep_alive = s->multiple_requests;
+         av_bprintf(&request, "Connection: %s\r\n", keep_alive ? "keep-alive" : "close");
++    } else {
++        const char *line = s->headers;
++
++        /* A connection that the caller asks to close is not used again. Its
++         * options can be spread across several field lines. */
++        while (line && *line) {
++            const char *value;
++
++            if (av_stristart(line, "Connection:", &value) &&
++                has_token(value, "close")) {
++                keep_alive = 0;
++                break;
++            }
++            line = strstr(line, "\r\n");
++            if (line)
++                line += 2;
++        }
+     }
+ 
+     if (!same_origin || !has_header(s->headers, "\r\nHost: "))
+@@ -1882,6 +2233,8 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
+ 
+     if (!av_bprint_is_complete(&request)) {
+         av_log(h, AV_LOG_ERROR, "overlong headers\n");
++        /* The request was not sent, so another connection does not help. */
++        s->reused = 0;
+         err = AVERROR(EINVAL);
+         goto done;
+     }
+@@ -1899,6 +2252,8 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
      s->line_count       = 0;
      s->off              = 0;
      s->icy_data_read    = 0;
 +    s->icy_metaint      = 0;
++    s->chunkend         = 0;
      s->filesize         = UINT64_MAX;
      s->range_end        = 0;
      s->willclose        = !keep_alive;
-@@ -2335,6 +2560,7 @@ static int http_close(URLContext *h)
+@@ -1906,6 +2261,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
+     s->end_header       = 0;
+ #if CONFIG_ZLIB
+     s->compressed       = 0;
++    s->inflate_started  = 0;
+ #endif
+     if (post && !s->post_data && !send_expect_100) {
+         /* Pretend that it did work. We didn't read any header yet, since
+@@ -1945,6 +2301,11 @@ done:
+     return err;
+ }
+ 
++static uint64_t requested_end(HTTPContext *s)
++{
++    return s->end_off ? FFMIN(s->end_off, s->filesize) : s->filesize;
++}
++
+ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
+ {
+     HTTPContext *s = h->priv_data;
+@@ -2057,6 +2418,21 @@ static int http_buf_read_compressed(URLContext *h, uint8_t *buf, int size)
+             return AVERROR(ENOMEM);
+     }
+ 
++    /* Only the first read of a body gives up the state of the earlier reply,
++     * as a seek whose request fails reads on in that one. */
++    if (!s->inflate_started) {
++        inflateEnd(&s->inflate_stream);
++        /* Input left from an earlier reply is not part of this one. */
++        s->inflate_stream.next_in  = NULL;
++        s->inflate_stream.avail_in = 0;
++        if (inflateInit2(&s->inflate_stream, 32 + 15) != Z_OK) {
++            av_log(h, AV_LOG_WARNING, "Error during zlib initialisation: %s\n",
++                   s->inflate_stream.msg);
++            return AVERROR(ENOSYS);
++        }
++        s->inflate_started = 1;
++    }
++
+     if (s->inflate_stream.avail_in == 0) {
+         int read = http_buf_read(h, s->inflate_buffer, DECOMPRESS_BUF_SIZE);
+         if (read <= 0)
+@@ -2072,6 +2448,11 @@ static int http_buf_read_compressed(URLContext *h, uint8_t *buf, int size)
+     if (ret != Z_OK && ret != Z_STREAM_END)
+         av_log(h, AV_LOG_WARNING, "inflate return value: %d, %s\n",
+                ret, s->inflate_stream.msg);
++    if (ret == Z_STREAM_END ? s->inflate_stream.avail_in : ret != Z_OK) {
++        s->willclose = 1;
++        if (s->inflate_stream.avail_out == size)
++            return ret == Z_STREAM_END ? AVERROR_EOF : AVERROR_INVALIDDATA;
++    }
+ 
+     return size - s->inflate_stream.avail_out;
+ }
+@@ -2088,16 +2469,23 @@ static int http_read_stream(URLContext *h, uint8_t *buf, int size)
+     int reconnect_delay_total = 0;
+     int conn_attempts = 1;
+ 
+-    if (!s->hd)
+-        return s->filesize != UINT64_MAX && s->off < s->filesize
+-               ? AVERROR(EIO) : AVERROR_EOF;
+-
+-    if (s->end_chunked_post && !s->end_header) {
++    if (s->hd && s->end_chunked_post && !s->end_header) {
+         err = http_read_header(h);
+         if (err < 0)
+             return err;
+     }
+ 
++    /* A HEAD response describes the resource without carrying a body, and
++     * neither do 204 and 304 replies. */
++    if (!s->is_connected_server && http_no_body(s))
++        return AVERROR_EOF;
++
++    if (!s->hd) {
++        uint64_t file_end = requested_end(s);
++        return file_end != UINT64_MAX && s->off < file_end
++               ? AVERROR(EIO) : AVERROR_EOF;
++    }
++
+ #if CONFIG_ZLIB
+     if (s->compressed)
+         return http_buf_read_compressed(h, buf, size);
+@@ -2107,26 +2495,27 @@ retry:
+     read_ret = http_buf_read(h, buf, size);
+     while (read_ret < 0) {
+         uint64_t target = h->is_streamed ? 0 : s->off;
++        uint64_t file_end = requested_end(s);
+         /* Unknown length: a clean close is EOF. A transport error still
+          * means bytes are missing, so reconnect can recover it. */
+-        bool is_premature = s->filesize > 0 && s->off < s->filesize &&
+-                            (s->filesize != UINT64_MAX ||
++        bool is_premature = file_end > 0 && s->off < file_end &&
++                            (file_end != UINT64_MAX ||
+                              read_ret != AVERROR_EOF);
+ 
+-        if (read_ret == AVERROR_EXIT)
+-            break;
+-        else if (read_ret == AVERROR(EAGAIN)) {
++        if (read_ret == AVERROR(EAGAIN)) {
+             /* send new request for more data on existing connection */
+             AVDictionary *options = NULL;
+             if (s->willclose)
+                 ffurl_closep(&s->hd);
+             s->initial_requests = 0; /* continue streaming uninterrupted from now on */
+-            read_ret = http_open_cnx(h, &options);
++            read_ret = http_open_cnx(h, &options, 0);
+             av_dict_free(&options);
+             if (read_ret == 0)
+                 goto retry;
+         }
+ 
++        if (read_ret == AVERROR_EXIT)
++            break;
+         if (h->is_streamed && !s->reconnect_streamed)
+             break;
+ 
+@@ -2340,6 +2729,7 @@ static int http_close(URLContext *h)
  
      if (s->hd)
          ffurl_closep(&s->hd);
@@ -433,25 +1123,122 @@ index 65247fd425..8098deaa78 100644
      av_dict_free(&s->chained_options);
      av_dict_free(&s->cookie_dict);
      av_dict_free(&s->redirect_cache);
-@@ -2630,13 +2856,27 @@ fail:
+@@ -2367,6 +2757,17 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+     HTTPContext *s = h->priv_data;
+     URLContext *old_hd = NULL;
+     uint64_t old_off = s->off;
++    uint64_t old_icy_metaint = s->icy_metaint;
++    uint64_t old_icy_data_read = s->icy_data_read;
++    uint64_t old_range_end = s->range_end;
++    uint64_t old_chunksize = s->chunksize;
++    int old_chunkend = s->chunkend;
++    int old_http_code = s->http_code;
++    int old_willclose = s->willclose;
++#if CONFIG_ZLIB
++    int old_compressed = s->compressed;
++    int old_inflate_started = s->inflate_started;
++#endif
+     uint8_t old_buf[BUFFER_SIZE];
+     int old_buf_size, ret;
+     AVDictionary *options = NULL;
+@@ -2395,8 +2796,12 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+     /* do not try to make a new connection if seeking past the end of the file */
+     if (s->end_off || s->filesize != UINT64_MAX) {
+         uint64_t end_pos = s->end_off ? s->end_off : s->filesize;
+-        if (s->off >= end_pos)
++        if (s->off >= end_pos) {
++            /* nothing of the old reply belongs to this offset */
++            ffurl_closep(&s->hd);
++            s->buf_ptr = s->buf_end = s->buffer;
+             return s->off;
++        }
+     }
+ 
+     /* if the location changed (redirect), revert to the original uri */
+@@ -2430,14 +2835,18 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+             if (ret < 0 || ret == AVERROR_EOF || (ret == 0 && remaining)) {
+                 /* connection broken or stuck, need to reopen */
+                 ffurl_closep(&s->hd);
++                if (ret == AVERROR_EXIT)
++                    goto fail;
+                 break;
+             }
+             remaining -= ret;
+         }
+ 
+-        ret = http_open_cnx(h, &options);
++        ret = http_open_cnx(h, &options, 0);
+         if (ret >= 0) {
+             goto done;
++        } else if (ret == AVERROR_EXIT) {
++            goto fail;
+         } else {
+             /* fall back to normal reconnection */
+             ffurl_closep(&s->hd);
+@@ -2449,15 +2858,29 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+         s->hd = NULL;
+     }
+ 
+-    if ((ret = http_open_cnx(h, &options)) < 0) {
++    if ((ret = http_open_cnx(h, &options, 0)) < 0) {
++fail:
+         /* if it fails, continue on old connection if possible */
+         if (old_hd) {
+             memcpy(s->buffer, old_buf, old_buf_size);
+             s->buf_ptr = s->buffer;
+             s->buf_end = s->buffer + old_buf_size;
+             s->hd      = old_hd;
+-            s->off     = old_off;
++            s->icy_metaint = old_icy_metaint;
++            s->icy_data_read = old_icy_data_read;
++            s->range_end = old_range_end;
++            s->chunksize = old_chunksize;
++            s->chunkend  = old_chunkend;
++            s->willclose = old_willclose;
++#if CONFIG_ZLIB
++            s->compressed = old_compressed;
++            s->inflate_started = old_inflate_started;
++#endif
+         }
++        /* the reply at the old offset keeps its status, even when its
++         * connection was lost */
++        s->off = old_off;
++        s->http_code = old_http_code;
+         av_dict_free(&options);
+         return ret;
+     }
+@@ -2635,13 +3058,40 @@ fail:
  static int http_proxy_write(URLContext *h, const uint8_t *buf, int size)
  {
      HTTPContext *s = h->priv_data;
-+
 +    s->hd->flags &= ~AVIO_FLAG_NONBLOCK;
 +    s->hd->flags |= h->flags & AVIO_FLAG_NONBLOCK;
      return ffurl_write(s->hd, buf, size);
  }
  
++/* A CONNECT tunnel is an unbounded byte stream, so the Content-Length,
++ * chunked and premature-end handling in http_buf_read() does not apply.
++ * Forward any bytes buffered together with the CONNECT reply first, then
++ * pass reads (and EOF) through from the underlying connection. */
 +static int http_proxy_read(URLContext *h, uint8_t *buf, int size)
 +{
 +    HTTPContext *s = h->priv_data;
++    int len;
 +
-+    if (s->hd) {
-+        s->hd->flags &= ~AVIO_FLAG_NONBLOCK;
-+        s->hd->flags |= h->flags & AVIO_FLAG_NONBLOCK;
++    if (!s->hd)
++        return AVERROR(EIO);
++
++    len = s->buf_end - s->buf_ptr;
++    if (len > 0) {
++        if (len > size)
++            len = size;
++        memcpy(buf, s->buf_ptr, len);
++        s->buf_ptr += len;
++        return len;
 +    }
-+    return http_buf_read(h, buf, size);
++    s->hd->flags &= ~AVIO_FLAG_NONBLOCK;
++    s->hd->flags |= h->flags & AVIO_FLAG_NONBLOCK;
++    return ffurl_read(s->hd, buf, size);
 +}
 +
  const URLProtocol ff_httpproxy_protocol = {
@@ -463,19 +1250,140 @@ index 65247fd425..8098deaa78 100644
      .url_close           = http_proxy_close,
      .url_get_file_handle = http_get_file_handle,
 diff --git a/libavformat/http.h b/libavformat/http.h
-index d1b691826b..15677cc322 100644
+index d1b691826b..a8ad771ebe 100644
 --- a/libavformat/http.h
 +++ b/libavformat/http.h
-@@ -50,6 +50,12 @@ int ff_http_do_new_request(URLContext *h, const char *uri);
+@@ -48,17 +48,33 @@ void ff_http_init_auth_state(URLContext *dest, const URLContext *src);
+ int ff_http_do_new_request(URLContext *h, const char *uri);
+ 
  /**
-  * Send a new HTTP request, reusing the old connection.
-  *
-+ * The request may name the host that the previous request named before it
-+ * was redirected to another one. The old connection is then kept open for
-+ * the next request to its host, while another one serves this request.
-+ * Requests to other hosts fail with AVERROR(EINVAL), so that the caller
-+ * opens them in a new context.
+- * Send a new HTTP request, reusing the old connection.
++ * Send a new HTTP request, reusing a connection when possible.
 + *
++ * The URI may name either the original or the final origin (scheme, host
++ * and port) of the previous request. Requests to other origins fail with
++ * AVERROR(EINVAL), so that the caller opens them in a new context.
+  *
   * @param h pointer to the resource
   * @param uri uri used to perform the request
   * @param options  A dictionary filled with HTTP options. On return
+  * this parameter will be destroyed and replaced with a dict containing options
+  * that were not found. May be NULL.
++ * @param can_reopen set to 0 when the request failed and a new connection
++ * would not change that, because HTTP has handled the failure. May be NULL.
+  * @return a negative value if an error condition occurred, 0
+  * otherwise
+  */
+-int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **options);
++int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **options,
++                            int *can_reopen);
++
++/**
++ * Key of an option for the open of an http URL and for
++ * ff_http_do_new_request2(). The request is not retried on a network error or
++ * on an HTTP error status. The key is consumed by that request, so later
++ * requests of the context, such as those of a seek or a reconnect, are retried
++ * as configured.
++ */
++#define FF_HTTP_SKIP_OPEN_RETRIES "http_skip_open_retries"
+ 
+ int ff_http_averror(int status_code, int default_averror);
+ 
+diff --git a/libavformat/tls.h b/libavformat/tls.h
+index f2f4f8991f..86a3eb3206 100644
+--- a/libavformat/tls.h
++++ b/libavformat/tls.h
+@@ -24,6 +24,7 @@
+ #define AVFORMAT_TLS_H
+ 
+ #include "libavutil/bprint.h"
++#include "libavutil/error.h"
+ #include "libavutil/opt.h"
+ 
+ #include "url.h"
+@@ -83,8 +84,35 @@ typedef struct TLSShared {
+      * Note that pion requires a smaller value, for example, 1200.
+      */
+     int mtu;
++
++    /**
++     * Set when a transport read or write was interrupted, which can look like
++     * EOF or another error to the TLS library.
++     */
++    int interrupted;
+ } TLSShared;
+ 
++/* Remember cancellation across the TLS library's transport callbacks. Reset
++ * the flag before each record read or write, since any call into the library
++ * may use both callbacks. */
++static inline int ff_tls_read_underlying(TLSShared *s, void *buf, int size)
++{
++    int ret = ffurl_read(s->is_dtls ? s->udp : s->tcp, buf, size);
++
++    if (ret == AVERROR_EXIT && !s->is_dtls)
++        s->interrupted = 1;
++    return ret;
++}
++
++static inline int ff_tls_write_underlying(TLSShared *s, const void *buf, int size)
++{
++    int ret = ffurl_write(s->is_dtls ? s->udp : s->tcp, buf, size);
++
++    if (ret == AVERROR_EXIT && !s->is_dtls)
++        s->interrupted = 1;
++    return ret;
++}
++
+ #define TLS_OPTFL (AV_OPT_FLAG_DECODING_PARAM | AV_OPT_FLAG_ENCODING_PARAM)
+ 
+ #define FF_TLS_CLIENT_OPTIONS(pstruct, options_field) \
+diff --git a/libavformat/tls_openssl.c b/libavformat/tls_openssl.c
+index 4f88b54433..a4452d3eee 100644
+--- a/libavformat/tls_openssl.c
++++ b/libavformat/tls_openssl.c
+@@ -536,7 +536,7 @@ static int url_bio_bread(BIO *b, char *buf, int len)
+ {
+     TLSContext *c = BIO_get_data(b);
+     TLSShared *s = &c->tls_shared;
+-    int ret = ffurl_read(s->is_dtls ? s->udp : s->tcp, buf, len);
++    int ret = ff_tls_read_underlying(s, buf, len);
+     if (ret >= 0) {
+ #if CONFIG_UDP_PROTOCOL
+         if (s->is_dtls && s->listen && !c->dest_addr_len) {
+@@ -916,6 +916,10 @@ static int tls_open(URLContext *h, const char *uri, int flags, AVDictionary **op
+         av_log(c, AV_LOG_VERBOSE, "Setup ok, MTU=%d\n", c->tls_shared.mtu);
+     } else {
+         ret = s->listen ? SSL_accept(c->ssl) : SSL_connect(c->ssl);
++        if (ret <= 0 && s->interrupted) {
++            ret = AVERROR_EXIT;
++            goto fail;
++        }
+         if (ret == 0) {
+             av_log(h, AV_LOG_ERROR, "Unable to negotiate TLS/SSL session\n");
+             ret = AVERROR(EIO);
+@@ -949,9 +953,12 @@ static int tls_read(URLContext *h, uint8_t *buf, int size)
+     // Set or clear the AVIO_FLAG_NONBLOCK on the underlying socket
+     uc->flags &= ~AVIO_FLAG_NONBLOCK;
+     uc->flags |= h->flags & AVIO_FLAG_NONBLOCK;
++    s->interrupted = 0;
+     ret = SSL_read(c->ssl, buf, size);
+     if (ret > 0)
+         return ret;
++    if (s->interrupted)
++        return AVERROR_EXIT;
+     if (ret == 0)
+         return AVERROR_EOF;
+     return print_ssl_error(h, ret);
+@@ -973,9 +980,12 @@ static int tls_write(URLContext *h, const uint8_t *buf, int size)
+         size = FFMIN(size, mtu_size);
+     }
+ 
++    s->interrupted = 0;
+     ret = SSL_write(c->ssl, buf, size);
+     if (ret > 0)
+         return ret;
++    if (s->interrupted)
++        return AVERROR_EXIT;
+     if (ret == 0)
+         return AVERROR_EOF;
+     return print_ssl_error(h, ret);

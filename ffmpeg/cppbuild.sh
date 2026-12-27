@@ -171,11 +171,15 @@ if [[ "$2" == prepare ]]; then
     patch -Np1 -d ffmpeg-$FFMPEG_VERSION < "$RECIPE/ffmpeg-vulkan.patch"
     # vendored snapshot of https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/20847.patch rebased onto FFmpeg 9.0, without its Changelog hunk
     patch -Np1 -d ffmpeg-$FFMPEG_VERSION < "$RECIPE/ffmpeg-v4l2-request-20847-ffmpeg-9.0.patch"
+    # backport of https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25472
     # TODO: remove when the packaged FFmpeg passes tls_verify and ca_file to nested HTTP, HLS and DASH requests
     patch -Np1 -d ffmpeg-$FFMPEG_VERSION < "$RECIPE/ffmpeg-tls.patch"
+    # merged into the master of FFmpeg by https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25482
     # TODO: remove when the packaged FFmpeg loads the Windows ROOT store with OpenSSL when no ca_file is given
     patch -Np1 -d ffmpeg-$FFMPEG_VERSION < "$RECIPE/ffmpeg-tls-winstore.patch"
     patch -Np1 -d ffmpeg-$FFMPEG_VERSION < "$RECIPE/ffmpeg-headers.patch"
+    # backport of https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26456
+    # TODO: remove when the packaged FFmpeg keeps the connections of redirected HLS segments
     patch -Np1 -d ffmpeg-$FFMPEG_VERSION < "$RECIPE/ffmpeg-http-keepalive.patch"
     # TODO: remove when the packaged FFmpeg stops offering the NVDEC and VA-API hwaccels to progressive and lossless JPEG frames
     patch -Np1 -d ffmpeg-$FFMPEG_VERSION < "$RECIPE/ffmpeg-mjpeg-hwaccel.patch"

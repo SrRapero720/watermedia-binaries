@@ -1,8 +1,175 @@
+Backport to FFmpeg 9.0.3 of FFmpeg PR 25472, as of b2f1c9d9b2:
+https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25472
+Apply after ffmpeg-v4l2-request-20847-ffmpeg-9.0.patch and before
+ffmpeg-tls-winstore.patch.
+
+Changes of the PR, in order:
+  - avformat/avio: free the options left over by an open without options
+  - avformat/rtsp: pass the options to both connections of a tunnel
+  - avformat/http: pass ca_file and tls_verify to every TLS connection
+  - avformat/aviobuf: copy tls_verify and ca_file to child connections
+  - avformat/hls, dashdec: add protocol_opts for nested requests
+
+Differences from the PR: the help texts of the http options and the place
+of http_tls_options() stay as in the earlier version of this patch, so
+that ffmpeg-headers.patch applies after it unchanged. The test of the PR
+is not part of the patch.
+
+diff --git a/doc/demuxers.texi b/doc/demuxers.texi
+index 8603069949..e8e6b8b6a8 100644
+--- a/doc/demuxers.texi
++++ b/doc/demuxers.texi
+@@ -287,6 +287,16 @@ Default 16-byte key, in hex, to decrypt files encrypted using ISO Common Encrypt
+ Dictionary of 16-byte key ID => 16-byte key, both in hex, to decrypt files encrypted using ISO Common Encryption
+ (CENC/AES-128 CTR; ISO/IEC 23001-7).
+ 
++@item protocol_opts
++Set options for the protocol of the nested requests for manifests and segments,
++using a list of key=value pairs separated by @code{:}, for example
++@code{tls_verify=0} or @code{ca_file=@var{ca.pem}}. This can supply TLS settings
++for a local manifest or an input provided through custom I/O.
++Options copied from the input, including generic protocol defaults, and
++options set by the demuxer take precedence.
++To open network URLs from a local manifest, the input's protocol whitelist
++must allow the protocols used by those requests.
++
+ @end table
+ 
+ @section dvdvideo
+@@ -598,6 +608,16 @@ Use HTTP partial requests for downloading HTTP segments.
+ @item seg_format_options
+ Set options for the demuxer of media segments using a list of key=value pairs separated by @code{:}.
+ 
++@item protocol_opts
++Set options for the protocol of the nested requests for playlists, segments and
++keys, using a list of key=value pairs separated by @code{:}, for example
++@code{tls_verify=0} or @code{ca_file=@var{ca.pem}}. This can supply TLS settings
++for a local playlist or an input provided through custom I/O.
++Options copied from the input, including generic protocol defaults, and
++options set by the demuxer take precedence.
++To open network URLs from a local playlist, the input's protocol whitelist
++must allow the protocols used by those requests.
++
+ @item seg_max_retry
+ Maximum number of times to reload a segment on error, useful when segment skip on network error is not desired.
+ Default value is 0.
+diff --git a/doc/protocols.texi b/doc/protocols.texi
+index db299f3b9f..edb1b1b8d8 100644
+--- a/doc/protocols.texi
++++ b/doc/protocols.texi
+@@ -438,6 +438,22 @@ If set to 1 use chunked Transfer-Encoding for posts, default is 1.
+ @item http_proxy
+ set HTTP proxy to tunnel through e.g. http://example.com:1234
+ 
++@item tls_verify, verify
++In client mode, verify the certificate of the server and check that it
++matches the expected host name or IP address. In listen mode, it depends
++on the TLS backend whether clients have to present a certificate.
++Enabled by default.
++
++@item ca_file, cafile
++Path to a PEM file containing trusted certificate authority certificates.
++Support depends on the TLS backend; the native Schannel backend does not
++currently use this option.
++
++@option{tls_verify} and @option{ca_file} are passed to the @code{tls}
++protocol for every @code{https} connection, including the ones opened for
++redirects, seeks and reconnections. When a manifest's input exposes these
++options, demuxers such as HLS and DASH copy them to their nested requests.
++
+ @item headers
+ Set custom HTTP headers, can override built in default headers. The
+ value must be a string encoding the headers.
+@@ -2083,14 +2099,12 @@ as trusted. If the linked TLS library contains a default this might not
+ need to be specified for verification to work, but not all libraries and
+ setups have defaults built in.
+ The file must be in OpenSSL PEM format.
++The native Schannel backend does not currently use this option.
+ 
+ @item tls_verify, verify=@var{1|0}
+-If enabled, try to verify the peer that we are communicating with.
+-Note, if using OpenSSL, this currently only makes sure that the
+-peer certificate is signed by one of the root certificates in the CA
+-database, but it does not validate that the certificate actually
+-matches the host name we are trying to connect to. (With other backends,
+-the host name is validated as well.)
++If enabled, in client mode, verify the certificate of the server and check
++that it matches the expected host name or IP address. In listen mode, it
++depends on the TLS backend whether clients have to present a certificate.
+ 
+ This is enabled by default. Verifying the peer requires a CA database,
+ which in some cases has to be provided by the caller.
+@@ -2156,13 +2170,11 @@ as trusted. If the linked TLS library contains a default this might not
+ need to be specified for verification to work, but not all libraries and
+ setups have defaults built in.
+ The file must be in OpenSSL PEM format.
++The native Schannel backend does not currently use this option.
+ 
+ @item tls_verify, verify=@var{1|0}
+-If enabled, try to verify the peer that we are communicating with.
+-Note, if using OpenSSL, this currently only makes sure that the
+-peer certificate is signed by one of the root certificates in the CA
+-database, but it does not validate that the certificate actually
+-matches the host name we are trying to connect to.
++If enabled, try to verify the peer certificate. In client mode, also check
++that it matches the configured host name or IP address.
+ 
+ This is enabled by default. Verifying the peer requires a CA database,
+ which in some cases has to be provided by the caller.
+diff --git a/libavformat/avio.c b/libavformat/avio.c
+index 1e26092f79..cc83de0bf8 100644
+--- a/libavformat/avio.c
++++ b/libavformat/avio.c
+@@ -237,9 +237,9 @@ int ffurl_connect(URLContext *uc, AVDictionary **options)
+         av_log(uc, AV_LOG_DEBUG, "No default whitelist set\n"); // This should be an error once all declare a default whitelist
+ 
+     if ((err = av_dict_set(options, "protocol_whitelist", uc->protocol_whitelist, 0)) < 0)
+-        return err;
++        goto end;
+     if ((err = av_dict_set(options, "protocol_blacklist", uc->protocol_blacklist, 0)) < 0)
+-        goto fail;
++        goto end;
+ 
+     err =
+         uc->prot->url_open2 ? uc->prot->url_open2(uc,
+@@ -252,16 +252,15 @@ int ffurl_connect(URLContext *uc, AVDictionary **options)
+     av_dict_set(options, "protocol_blacklist", NULL, 0);
+ 
+     if (err)
+-        return err;
++        goto end;
+     uc->is_connected = 1;
+     /* We must be careful here as ffurl_seek() could be slow,
+      * for example for http */
+     if ((uc->flags & AVIO_FLAG_WRITE) || !strcmp(uc->prot->name, "file"))
+         if (!uc->is_streamed && ffurl_seek(uc, 0, SEEK_SET) < 0)
+             uc->is_streamed = 1;
+-    return 0;
+ 
+-fail:
++end:
+     if (options == &tmp_opts)
+         av_dict_free(&tmp_opts);
+     return err;
+@@ -408,9 +407,12 @@ int ffurl_open_whitelist(URLContext **puc, const char *filename, int flags,
+ 
+     ret = ffurl_connect(*puc, options);
+ 
+-    if (!ret)
++    if (!ret) {
++        av_dict_free(&tmp_opts);
+         return 0;
++    }
+ fail:
++    av_dict_free(&tmp_opts);
+     ffurl_closep(puc);
+     return ret;
+ }
 diff --git a/libavformat/aviobuf.c b/libavformat/aviobuf.c
-index 9a6f76c..6a734ce 100644
+index 9a6f76c493..571129ac21 100644
 --- a/libavformat/aviobuf.c
 +++ b/libavformat/aviobuf.c
-@@ -1003,7 +1003,8 @@ void ffio_write_lines(AVIOContext *s, const unsigned char *buf, int size,
+@@ -1003,14 +1003,30 @@ void ffio_write_lines(AVIOContext *s, const unsigned char *buf, int size,
  int ffio_copy_url_options(AVIOContext* pb, AVDictionary** avio_opts)
  {
      const char *opts[] = {
@@ -12,21 +179,44 @@ index 9a6f76c..6a734ce 100644
      const char **opt = opts;
      uint8_t *buf = NULL;
      int ret = 0;
+ 
+     while (*opt) {
+-        if (av_opt_get(pb, *opt, AV_OPT_SEARCH_CHILDREN, &buf) >= 0) {
++        int get_ret = av_opt_get(pb, *opt, AV_OPT_SEARCH_CHILDREN, &buf);
++
++        if (get_ret < 0 && get_ret != AVERROR_OPTION_NOT_FOUND)
++            return get_ret;
++        if (get_ret >= 0) {
+             if (buf[0] != '\0') {
++                /* http also knows the tls options under their aliases, and
++                 * applies the entries of the dictionary in order to the same
++                 * field, so an alias the dictionary was seeded with would
++                 * override the copied value. */
++                const char *alias = !strcmp(*opt, "tls_verify") ? "verify" :
++                                    !strcmp(*opt, "ca_file")    ? "cafile" : NULL;
++
++                if (alias && (ret = av_dict_set(avio_opts, alias, NULL, 0)) < 0) {
++                    av_free(buf);
++                    return ret;
++                }
+                 ret = av_dict_set(avio_opts, *opt, buf, AV_DICT_DONT_STRDUP_VAL);
+                 if (ret < 0)
+                     return ret;
 diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
-index b3449c7..ba70c19 100644
+index b3449c7d71..cefe0a84c4 100644
 --- a/libavformat/dashdec.c
 +++ b/libavformat/dashdec.c
-@@ -2645,6 +2645,8 @@ static int dash_probe(const AVProbeData *p)
- #define OFFSET(x) offsetof(DASHContext, x)
- #define FLAGS AV_OPT_FLAG_DECODING_PARAM
- static const AVOption dash_options[] = {
+@@ -2653,6 +2653,8 @@ static const AVOption dash_options[] = {
+     { "cenc_decryption_keys", "Media decryption keys by KID (hex)", OFFSET(cenc_decryption_keys), AV_OPT_TYPE_STRING, {.str = NULL}, INT_MIN, INT_MAX, .flags = FLAGS },
+     { "max_reload", "Maximum number of manifest reloads in get_current_fragment() before giving up",
+         OFFSET(max_reload), AV_OPT_TYPE_INT, { .i64 = 100 }, 0, INT_MAX, FLAGS },
 +    {"protocol_opts", "Set options for nested protocol requests",
 +        OFFSET(avio_opts), AV_OPT_TYPE_DICT, {.str = NULL}, 0, 0, FLAGS},
-     {"allowed_extensions", "List of file extensions that dash is allowed to access",
-         OFFSET(allowed_extensions), AV_OPT_TYPE_STRING,
-         {.str = "aac,m4a,m4s,m4v,mov,mp4,webm,ts"},
+     {NULL}
+ };
+ 
 diff --git a/libavformat/hls.c b/libavformat/hls.c
-index 8195113..76ae106 100644
+index 8195113f27..76ae106c91 100644
 --- a/libavformat/hls.c
 +++ b/libavformat/hls.c
 @@ -3084,6 +3084,8 @@ static const AVOption hls_options[] = {
@@ -39,7 +229,7 @@ index 8195113..76ae106 100644
       OFFSET(seg_max_retry), AV_OPT_TYPE_INT, {.i64 = 0}, 0, INT_MAX, FLAGS},
      {NULL}
 diff --git a/libavformat/http.c b/libavformat/http.c
-index 72d12d3..4761ad1 100644
+index 72d12d3817..8881f73ca6 100644
 --- a/libavformat/http.c
 +++ b/libavformat/http.c
 @@ -84,6 +84,8 @@ typedef struct HTTPContext {
@@ -62,12 +252,14 @@ index 72d12d3..4761ad1 100644
      { "headers", "set custom HTTP headers, can override built in default headers", OFFSET(headers), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D | E },
      { "content_type", "set a specific content type for the POST messages", OFFSET(content_type), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D | E },
      { "user_agent", "override User-Agent header", OFFSET(user_agent), AV_OPT_TYPE_STRING, { .str = DEFAULT_USER_AGENT }, 0, 0, D },
-@@ -217,6 +223,14 @@ static int http_read_header(URLContext *h);
+@@ -217,6 +223,16 @@ static int http_read_header(URLContext *h);
  static int bind_cookies_to_host(HTTPContext *s);
  static int http_shutdown(URLContext *h, int flags);
  
 +static int http_tls_options(HTTPContext *s, AVDictionary **options)
 +{
++    /* The TLS options belong to this context, so they are not left in
++     * chained_options and have to be passed to every TLS connection. */
 +    int ret = av_dict_set_int(options, "tls_verify", s->tls_verify, 0);
 +    if (ret < 0)
 +        return ret;
@@ -77,16 +269,19 @@ index 72d12d3..4761ad1 100644
  void ff_http_init_auth_state(URLContext *dest, const URLContext *src)
  {
      memcpy(&((HTTPContext *)dest->priv_data)->auth_state,
-@@ -281,6 +295,8 @@ static int http_open_cnx_internal(URLContext *h, AVDictionary **options)
-         use_proxy   = 0;
-         if (port < 0)
-             port = 443;
-+        if ((err = http_tls_options(s, options)) < 0)
-+            goto end;
-         /* pass http_proxy to underlying protocol */
-         if (s->http_proxy) {
-             err = av_dict_set(options, "http_proxy", s->http_proxy, 0);
-@@ -757,8 +773,11 @@ static int http_listen(URLContext *h, const char *uri, int flags,
+@@ -324,6 +340,11 @@ static int http_open_cnx_internal(URLContext *h, AVDictionary **options)
+         ffurl_closep(&s->hd);
+ 
+     if (!s->hd) {
++        if (!strcmp(proto, "https")) {
++            err = http_tls_options(s, options);
++            if (err < 0)
++                goto end;
++        }
+         s->nb_connections++;
+         err = ffurl_open_whitelist(&s->hd, buf, AVIO_FLAG_READ_WRITE,
+                                    &h->interrupt_callback, options,
+@@ -757,8 +778,11 @@ static int http_listen(URLContext *h, const char *uri, int flags,
      int port;
      av_url_split(proto, sizeof(proto), NULL, 0, hostname, sizeof(hostname), &port,
                   NULL, 0, uri);
@@ -99,3 +294,106 @@ index 72d12d3..4761ad1 100644
      ff_url_join(lower_url, sizeof(lower_url), lower_proto, NULL, hostname, port,
                  NULL);
      if ((ret = av_dict_set_int(options, "listen", s->listen, 0)) < 0)
+diff --git a/libavformat/rtsp.c b/libavformat/rtsp.c
+index e9dd730d24..0f27dd728e 100644
+--- a/libavformat/rtsp.c
++++ b/libavformat/rtsp.c
+@@ -1912,6 +1912,25 @@ static int rtsp_url_same_origin(const char *url1, const char *url2)
+            port1 == port2;
+ }
+ 
++/* Open one of the two connections of a tunnel. Each one needs its own options,
++ * as the nested protocols remove the ones they use from the dictionary. */
++static int tunnel_connect(RTSPState *rt, URLContext *h, int https_tunnel)
++{
++    AVDictionary *options = NULL;
++    int ret = av_dict_set_int(&options, "timeout", rt->stimeout, 0);
++
++    if (ret >= 0 && https_tunnel)
++        ret = copy_tls_opts_dict(rt, &options);
++    /* ffurl_connect() gives the dictionary to the nested protocols only, but
++     * http has some of the TLS options itself and passes on its own values. */
++    if (ret >= 0)
++        ret = av_opt_set_dict(h->priv_data, &options);
++    if (ret >= 0)
++        ret = ffurl_connect(h, &options);
++    av_dict_free(&options);
++    return ret;
++}
++
+ int ff_rtsp_connect(AVFormatContext *s)
+ {
+     RTSPState *rt = s->priv_data;
+@@ -2002,17 +2021,6 @@ redirect:
+         char httpname[1024];
+         char sessioncookie[17];
+         char headers[1024];
+-        AVDictionary *options = NULL;
+-
+-        av_dict_set_int(&options, "timeout", rt->stimeout, 0);
+-        if (https_tunnel) {
+-            int ret = copy_tls_opts_dict(rt, &options);
+-            if (ret < 0) {
+-                av_dict_free(&options);
+-                err = ret;
+-                goto fail;
+-            }
+-        }
+ 
+         ff_url_join(httpname, sizeof(httpname), https_tunnel ? "https" : "http", auth, host, port, "%s", path);
+         snprintf(sessioncookie, sizeof(sessioncookie), "%08x%08x",
+@@ -2021,7 +2029,6 @@ redirect:
+         /* GET requests */
+         if (ffurl_alloc(&rt->rtsp_hd, httpname, AVIO_FLAG_READ,
+                         &s->interrupt_callback) < 0) {
+-            av_dict_free(&options);
+             err = AVERROR(EIO);
+             goto fail;
+         }
+@@ -2038,7 +2045,6 @@ redirect:
+         if (!rt->rtsp_hd->protocol_whitelist && s->protocol_whitelist) {
+             rt->rtsp_hd->protocol_whitelist = av_strdup(s->protocol_whitelist);
+             if (!rt->rtsp_hd->protocol_whitelist) {
+-                av_dict_free(&options);
+                 err = AVERROR(ENOMEM);
+                 goto fail;
+             }
+@@ -2047,23 +2053,18 @@ redirect:
+         if (!rt->rtsp_hd->protocol_blacklist && s->protocol_blacklist) {
+             rt->rtsp_hd->protocol_blacklist = av_strdup(s->protocol_blacklist);
+             if (!rt->rtsp_hd->protocol_blacklist) {
+-                av_dict_free(&options);
+                 err = AVERROR(ENOMEM);
+                 goto fail;
+             }
+         }
+ 
+         /* complete the connection */
+-        if (ffurl_connect(rt->rtsp_hd, &options)) {
+-            av_dict_free(&options);
+-            err = AVERROR(EIO);
++        if ((err = tunnel_connect(rt, rt->rtsp_hd, https_tunnel)) < 0)
+             goto fail;
+-        }
+ 
+         /* POST requests */
+         if (ffurl_alloc(&rt->rtsp_hd_out, httpname, AVIO_FLAG_WRITE,
+                         &s->interrupt_callback) < 0 ) {
+-            av_dict_free(&options);
+             err = AVERROR(EIO);
+             goto fail;
+         }
+@@ -2100,12 +2101,8 @@ redirect:
+         ff_http_init_auth_state(rt->rtsp_hd_out, rt->rtsp_hd);
+ 
+         /* complete the connection */
+-        if (ffurl_connect(rt->rtsp_hd_out, &options)) {
+-            av_dict_free(&options);
+-            err = AVERROR(EIO);
++        if ((err = tunnel_connect(rt, rt->rtsp_hd_out, https_tunnel)) < 0)
+             goto fail;
+-        }
+-        av_dict_free(&options);
+     } else {
+         int ret;
+         /* open the tcp connection */

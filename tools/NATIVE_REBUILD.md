@@ -43,24 +43,34 @@ The Vulkan-Headers release of `vulkan_headers_version` goes first on `CPATH`, so
 - `ffmpeg.patch` and `ffmpeg-vulkan.patch`: the changes of bytedeco and the export fix for decoded Vulkan frames.
 - `ffmpeg-v4l2-request-20847-ffmpeg-9.0.patch`: hardware decoding through the V4L2 request API (Linux ARM64). It adds a
   constant to `hwcontext.h`, so the bindings of every platform come from the patched headers.
-- `ffmpeg-tls.patch`: carries the trust options (`tls_verify`, `ca_file`) through HTTP, HLS and DASH, including manifests
-  read from local files. FFmpeg 9.0.3 verifies certificates by default and pins numeric hosts to the IP of the certificate.
-- `ffmpeg-tls-winstore.patch`: loads the Windows ROOT store when no `ca_file` is given. On Linux and macOS its OpenSSL
-  reads the system certificates from `/etc/ssl`.
+- `ffmpeg-tls.patch`: the backport of FFmpeg PR [25472](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25472) as of
+  b2f1c9d9b2. It carries the trust options (`tls_verify`, `ca_file`) through HTTP, HLS and DASH, including manifests read
+  from local files, and through both connections of an RTSP tunnel. FFmpeg 9.0.3 verifies certificates by default and pins
+  numeric hosts to the IP of the certificate.
+- `ffmpeg-tls-winstore.patch`: loads the Windows ROOT store when no `ca_file` is given. It is FFmpeg PR
+  [25482](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25482), merged into a master newer than 9.0.3. On Linux and macOS its
+  OpenSSL reads the system certificates from `/etc/ssl`.
 - `ffmpeg-headers.patch`: binds sensitive HTTP headers to their original request origin across redirects and nested streams.
   `Authorization`, `Proxy-Authorization`, `Cookie`, `Cookie2` and `X-WaterMedia-Token` are retained only for that origin.
   Foreign requests regenerate `Host` and cannot send or collect its cookies; same-origin requests retain the caller's headers.
-- `ffmpeg-http-keepalive.patch` (13 changes of `libavformat/http.c`, `http.h` and `doc/protocols.texi`, listed in its
-  header). FFmpeg 9.0.3 already reuses a connection only for the host it is connected to (e7e9e6399c, the backport of
-  b66d2aca0f), and ends a chunked reply of unknown length cleanly instead of reconnecting (ac1c6e003f, the backport of
-  6865eb18f8), which live HLS segments need. The patch keeps a second connection for the other host of a redirect, so an
-  HLS segment that its CDN redirects every time costs one handshake instead of two, and it resends a request once on a new
-  connection when a kept one dies before any reply. A proxy connection is reused only for the same origin, a new request
-  reuses a context only for the hosts of the previous one, every reply resets its leftover gzip input, ICY interval and
-  Retry-After, and a reply without a status line or with an overflowing chunk size is refused. Kept connections are checked
-  before reuse and closed once requests stop using them.
+- `ffmpeg-http-keepalive.patch`: the backport of FFmpeg PR
+  [26456](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26456) as of 1ce1ac9cad, 19 changes of the PR and 10 commits of
+  FFmpeg master it builds on, all listed in its header. FFmpeg 9.0.3 already reuses a connection only for the host it is
+  connected to (e7e9e6399c, the backport of b66d2aca0f), and ends a chunked reply of unknown length cleanly instead of
+  reconnecting (ac1c6e003f, the backport of 6865eb18f8), which live HLS segments need. The patch:
+  - Keeps a second connection for the other host of a redirect, so an HLS segment that its CDN redirects every time costs
+    one handshake instead of two.
+  - Resends a request once on a new connection when a kept one dies before any reply. Kept connections are checked before
+    reuse and closed once requests stop using them. A proxy connection is reused only for the same origin.
+  - Resets with every request what an earlier reply left: the end offset (a whole HLS segment after a byte range one was cut
+    at the end of that range), the compressed input, the ICY interval, Retry-After and the rest of a playlist that failed.
+  - Refuses a reply without a status line or with an overflowing chunk size.
+  - Reports a cancelled TLS read, write or handshake as cancelled, so the request never goes out again (OpenSSL only, the one
+    TLS library of this build).
+  - Keeps cookies by host and shares them between the playlists and the segments. What crosses to another origin is still
+    decided by `ffmpeg-headers.patch`.
 - `ffmpeg-mjpeg-hwaccel.patch`: offers the NVDEC and VA-API hwaccels only to sequential JPEG frames: both decode baseline
-  JPEG only, and a progressive frame handed to them failed with no picture.
+  JPEG only, and a progressive frame handed to them failed with no picture. It has no PR yet.
 - `ffmpeg-macosx.patch`, `lame.patch`, `libvpx-linux-arm.patch` and `openssl-mingwarm64.patch`: build fixes.
 
 ## Rebuilding
