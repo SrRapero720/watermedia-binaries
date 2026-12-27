@@ -59,6 +59,7 @@ public final class RepackFFmpeg {
         platforms.put("macos", "macosx-x86_64");
         platforms.put("macos-arm64", "macosx-arm64");
         platforms.put("windows", "windows-x86_64");
+        platforms.put("windows-arm64", "windows-arm64");
         final Path staging = Files.createDirectories(root.resolve("build/ffmpeg-packages"));
         final Path resources = Files.createDirectories(root.resolve("src/main/resources/libs"));
         final byte[] versionBytes = version.getBytes(StandardCharsets.UTF_8);
@@ -200,7 +201,7 @@ public final class RepackFFmpeg {
             System.out.println(output.getFileName() + ": " + hashes.size() + " libraries, " + Files.size(output) + " bytes, SHA-256 " + archiveHash);
         }
 
-        // INSTALL ONLY AFTER ALL FIVE PACKAGES HAVE PASSED VERIFICATION; AN UNCHANGED ARCHIVE KEEPS ITS FILE AND THE DEFLATE ZIP OF
+        // INSTALL ONLY AFTER ALL SIX PACKAGES HAVE PASSED VERIFICATION; AN UNCHANGED ARCHIVE KEEPS ITS FILE AND THE DEFLATE ZIP OF
         // THE FORMER LAYOUT GOES, OR THE JAR WOULD CARRY BOTH
         for (final String platform: platforms.keySet()) {
             final String file = "ffmpeg-" + platform + ".zip.xz";

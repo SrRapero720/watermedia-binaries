@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('windows-x86_64', 'linux-x86_64', 'linux-arm64', 'macosx-x86_64', 'macosx-arm64')]
+    [ValidateSet('windows-x86_64', 'windows-arm64', 'linux-x86_64', 'linux-arm64', 'macosx-x86_64', 'macosx-arm64')]
     [string] $Platform,
     [ValidateSet('java_test_version', 'java_compat_version')]
     [string] $VersionProperty = 'java_test_version',
@@ -25,6 +25,7 @@ if ($expected -notmatch '^[a-f0-9]{64}$') { throw "Invalid Microsoft archive che
 
 $archivePlatform = switch ($Platform) {
     'windows-x86_64' { 'windows-x64' }
+    'windows-arm64' { 'windows-aarch64' }
     'linux-x86_64' { 'linux-x64' }
     'linux-arm64' { 'linux-aarch64' }
     'macosx-x86_64' { 'macos-x64' }

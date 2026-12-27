@@ -180,6 +180,20 @@ public class NativeProvisionTest {
         }
 
         @Test
+        @DisplayName("A platform without an archive in the manifest is refused by its name and creates no folder")
+        void platformWithoutAnArchiveIsRefused() {
+            final Path folder = this.directory.resolve("ffmpeg");
+            final String arch = System.setProperty("os.arch", "riscv64");
+            try {
+                final IOException failure = assertThrows(IOException.class, () -> FFmpegBinaries.start(folder));
+                assertEquals("(wm_err:9010) Failed to install FFmpeg due to no build for " + IOTool.platform(), failure.getMessage());
+                assertFalse(Files.exists(folder), "a refused platform left a folder");
+            } finally {
+                System.setProperty("os.arch", arch);
+            }
+        }
+
+        @Test
         @DisplayName("A broken or missing native is extracted again and a file the manifest does not name is deleted")
         void brokenInstallIsRepaired() throws Exception {
             final var fixture = fixture("9.0.3-1.5.14", Map.of("native.dll", "native", "glue.dll", "glue"));

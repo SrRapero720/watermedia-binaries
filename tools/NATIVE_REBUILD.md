@@ -1,17 +1,17 @@
 # Native rebuilds
 
-FFmpeg 9.0.3 is compiled here for Windows x64 and for Linux and macOS, each on x64 and ARM64. Nothing is taken from Maven Central
+FFmpeg 9.0.3 is compiled here for Windows, Linux and macOS, each on x64 and ARM64. Nothing is taken from Maven Central
 but JavaCPP itself, and FFmpeg's sources are never committed: the scripts download its release and check its SHA-256.
 
 | Where | What |
 | --- | --- |
 | `ffmpeg/cppbuild.sh` | The recipe: downloads, patches and compiles FFmpeg and the libraries it links statically |
 | `ffmpeg/*.patch` | The patches of the recipe |
-| `ffmpeg/log_callback.h` | What JavaCPP needs besides FFmpeg to compile the JNI glue |
+| `ffmpeg/log_callback.h`, `ffmpeg/windows-arm64-mingw.properties` | What JavaCPP needs besides FFmpeg to compile the JNI glue |
 | `src/main/java/org/watermedia/natives/ffmpeg` in the core | The Java bindings, the only source of the glue: a change there needs new natives |
 | `gradle.properties` | The versions and SHA-256 of FFmpeg, libxml2, OpenSSL, dav1d, the Vulkan headers and JavaCPP |
 | `tools/RebuildFFmpeg.ps1` | Runs the recipe, compiles the glue and verifies the result |
-| `tools/RepackFFmpeg.java` | Packs the five platforms into the jar's resources |
+| `tools/RepackFFmpeg.java` | Packs the six platforms into the jar's resources |
 
 The recipe and the presets of the bindings come from the
 [JavaCPP Presets](https://github.com/bytedeco/javacpp-presets/tree/master/ffmpeg) of bytedeco (`ffmpeg/LICENSE.txt`),
@@ -31,6 +31,9 @@ It is an LGPL build: x264, x265 and `--enable-gpl` are not in it. A user who wan
 - The PNG, APNG, GIF, JPEG, WebP and Netpbm components that WaterMedia replaces are off, apart from the `png` and `mjpeg`
   decoders of video streams and cover art. The libvpx, OpenH264 and Opus decoders that the native ones shadow are off too.
 - OpenCL is off, so libavutil never requires an OpenCL loader. VDPAU is off as well.
+- Windows ARM64 follows the block bytedeco added in their pull request 1827, compiled with the clang of MSYS2 CLANGARM64,
+  plus the Vulkan, libplacebo and Kvazaar that theirs leaves out. It has no NVENC, NVDEC, AMF or Intel Media SDK: their
+  libraries do not exist there, or FFmpeg turns them off.
 
 The Vulkan-Headers release of `vulkan_headers_version` goes first on `CPATH`, so FFmpeg's configure and the glue of
 `hwcontext_vulkan.h` use the same headers on every host. FFmpeg loads the Vulkan loader at runtime, nothing links it.
@@ -58,7 +61,7 @@ The Vulkan-Headers release of `vulkan_headers_version` goes first on `CPATH`, so
   before reuse and closed once requests stop using them.
 - `ffmpeg-mjpeg-hwaccel.patch`: offers the NVDEC and VA-API hwaccels only to sequential JPEG frames: both decode baseline
   JPEG only, and a progressive frame handed to them failed with no picture.
-- `ffmpeg-macosx.patch`, `lame.patch` and `libvpx-linux-arm.patch`: build fixes.
+- `ffmpeg-macosx.patch`, `lame.patch`, `libvpx-linux-arm.patch` and `openssl-mingwarm64.patch`: build fixes.
 
 ## Rebuilding
 
@@ -68,11 +71,11 @@ The Vulkan-Headers release of `vulkan_headers_version` goes first on `CPATH`, so
 ./tools/RebuildFFmpeg.ps1 -Platform windows-x86_64
 ```
 
-The other platforms are `linux-x86_64`, `linux-arm64`, `macosx-x86_64` and `macosx-arm64`. This folder
+The other platforms are `windows-arm64`, `linux-x86_64`, `linux-arm64`, `macosx-x86_64` and `macosx-arm64`. This folder
 has to sit inside the core, as its submodule does, because the glue is generated from the bindings of the folder above.
 Use each platform's own OS and CPU. Windows requires MSYS2 with its `usr/bin` and toolchain directories on PATH: MINGW64
-(`mingw64/bin`). The packages of every system are listed in the
-`FFmpeg Rebuild` workflow, which compiles the five at once.
+(`mingw64/bin`) on x64, CLANGARM64 (`clangarm64/bin`) on ARM64. The packages of every system are listed in the
+`FFmpeg Rebuild` workflow, which compiles the six at once.
 The exact Microsoft JDK is downloaded using a pinned SHA-256 and its installed version is checked.
 CMake is downloaded as a verified archive into this project's `build/native-tools`; Linux also gets the pinned Meson
 there, because libplacebo needs Meson 1.3 or newer and Ubuntu 22.04 ships 0.61. These scripts install nothing system-wide.
@@ -148,19 +151,19 @@ links the three, so FFmpeg does not load there if one is missing.
 Each candidate holds six FFmpeg libraries and six JNI bridges, plus VA/VA-DRM/DRM on Linux x64 or `libatomic` on macOS.
 A system installation cannot hide a missing packaged dependency.
 
-### Packing the five platforms
+### Packing the six platforms
 
 The workflow uploads only successfully verified candidates and never creates branches, commits, releases or publications.
 Its platform selector can retry one failed target while the other builds continue. Failed jobs may
 upload separate `unverified-ffmpeg-*` diagnostics with the natives, the CLI and the build logs.
 These lack the successful verification record and must never replace the distributed libraries.
 An `all` run repacks only after every matrix target succeeds. It downloads each verified artifact into
-its own platform directory, validates the five records as one set and uploads the completed `ffmpeg-native`
+its own platform directory, validates the six records as one set and uploads the completed `ffmpeg-native`
 resource bundle. Single-platform retries stop after uploading their candidate.
-All five candidates must pass before replacing the distributed native set. Updating a recipe does
+All six candidates must pass before replacing the distributed native set. Updating a recipe does
 not change the currently bundled archives by itself; the source manifest must match any replaced archives.
 
-Collect all five artifact directories under `build/rebuilt/<platform>` and run it with the XZ for Java jar of
+Collect all six artifact directories under `build/rebuilt/<platform>` and run it with the XZ for Java jar of
 `xz_version` (`xz_sha256` pins it, the repack job downloads it from Maven Central):
 
 ```powershell

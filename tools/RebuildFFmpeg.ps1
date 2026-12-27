@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('windows-x86_64', 'linux-x86_64', 'linux-arm64', 'macosx-x86_64', 'macosx-arm64')]
+    [ValidateSet('windows-x86_64', 'windows-arm64', 'linux-x86_64', 'linux-arm64', 'macosx-x86_64', 'macosx-arm64')]
     [string] $Platform,
     [switch] $PrepareOnly,
     [switch] $VerifyOnly
@@ -127,6 +127,7 @@ if (!$VerifyOnly) {
     & javac --release 17 -nowarn -encoding UTF-8 -d $classes -cp $javacpp @(Get-ChildItem -LiteralPath $bindings -Filter '*.java' -Recurse).FullName
     $toolchain, $flags = switch -Wildcard ($Platform) {
         'windows-x86_64' { @('-properties', 'windows-x86_64-mingw'), @('-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lstdc++', '-lgcc', '-lgcc_eh', '-lpthread', '-Wl,-Bdynamic') }
+        'windows-arm64' { @('-propertyfile', (Join-Path $recipe 'windows-arm64-mingw.properties')), @('-static-libgcc', '-static-libstdc++') }
         'macosx-*' { @(), @('-Wl,-headerpad_max_install_names') }
         default { @(), @() }
     }

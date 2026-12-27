@@ -5,7 +5,7 @@
 set -eu
 
 if [[ $# != 2 || ( "$2" != prepare && "$2" != build ) ]]; then
-    echo "Usage: bash cppbuild.sh <linux-x86_64 | linux-arm64 | macosx-x86_64 | macosx-arm64 | windows-x86_64> <prepare | build>"
+    echo "Usage: bash cppbuild.sh <linux-x86_64 | linux-arm64 | macosx-x86_64 | macosx-arm64 | windows-x86_64 | windows-arm64> <prepare | build>"
     exit 1
 fi
 PLATFORM=$1
@@ -742,6 +742,107 @@ case $PLATFORM in
         make install
         cd ../ffmpeg-$FFMPEG_VERSION
         PKG_CONFIG_PATH=../lib/pkgconfig/ ./configure --prefix=.. $DISABLE $ENABLE $EXTRA_CONFIG $ENABLE_VULKAN --enable-cuda --enable-cuvid --enable-nvenc --enable-libmfx --enable-w32threads --enable-indev=dshow --target-os=mingw32 --cc="gcc -m64" --cxx="g++ -m64" --extra-cflags="-DLIBXML_STATIC -DKVZ_STATIC_LIB -I../include/ -I../include/libxml2 -I../include/mfx/ -I../include/svt-av1 $EXTRA_CFLAGS" --extra-ldflags="-L../lib/" --extra-libs="-static-libgcc -static-libstdc++ -Wl,-Bstatic -lstdc++ -lgcc_eh -lWs2_32 -lcrypt32 -lbcrypt -lpthread -lz -lm -Wl,-Bdynamic -lole32 -luuid $EXTRA_LIBS" || cat ffbuild/config.log
+        make -j $MAKEJ
+        make install
+        ;;
+
+    windows-arm64)
+        # native build with the CLANGARM64 toolchain of MSYS2, whose gcc and g++ are clang (mingw-w64-clang-aarch64-gcc-compat)
+        # CMake reads the CPU from its environment, which the x64 shell of MSYS2 can pass on as its own
+        ARM64_CMAKE="-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=ARM64"
+        # native file of the Meson builds (dav1d, libplacebo)
+        echo "[binaries]" > windows-native.ini
+        echo "c = 'gcc'" >> windows-native.ini
+        echo "cpp = 'g++'" >> windows-native.ini
+        echo "ar = 'ar'" >> windows-native.ini
+        echo "windres = 'windres'" >> windows-native.ini
+        echo "strip = 'strip'" >> windows-native.ini
+        echo ""
+        echo "--------------------"
+        echo "Building zlib"
+        echo "--------------------"
+        echo ""
+        cd $ZLIB
+        make -j $MAKEJ install -fwin32/Makefile.gcc BINARY_PATH=$INSTALL_PATH/bin/ INCLUDE_PATH=$INSTALL_PATH/include/ LIBRARY_PATH=$INSTALL_PATH/lib/
+        echo ""
+        echo "--------------------"
+        echo "Building LAME"
+        echo "--------------------"
+        echo ""
+        cd ../$LAME
+        ./configure --prefix=$INSTALL_PATH --disable-frontend --disable-shared --with-pic --build=aarch64-w64-mingw32
+        make -j $MAKEJ V=0
+        make install
+        echo ""
+        echo "--------------------"
+        echo "Building XML2"
+        echo "--------------------"
+        echo ""
+        cd ../$XML2
+        ./configure --prefix=$INSTALL_PATH $LIBXML_CONFIG --build=aarch64-w64-mingw32
+        make -j $MAKEJ V=0
+        make install
+        cd ../$OPUS
+        ./configure --prefix=$INSTALL_PATH --disable-shared --with-pic --build=aarch64-w64-mingw32
+        make -j $MAKEJ V=0
+        make install
+        cd ../$OPENSSL
+        patch -Np1 < "$RECIPE/openssl-mingwarm64.patch"
+        ./Configure mingwarm64 -fPIC no-shared --prefix=$INSTALL_PATH --libdir=lib
+        make -s -j $MAKEJ
+        make install_sw
+        cd ../srt-$LIBSRT_VERSION
+        CC="gcc" CXX="g++" CFLAGS="-I$INSTALL_PATH/include/" CXXFLAGS="-I$INSTALL_PATH/include/" LDFLAGS="-L$INSTALL_PATH/lib/" $CMAKE -G "MSYS Makefiles" $ARM64_CMAKE -DCMAKE_INSTALL_PREFIX=$INSTALL_PATH $SRT_CONFIG -DENABLE_STDCXX_SYNC=ON .
+        make -j $MAKEJ V=0
+        make install
+        cd ../openh264-$OPENH264_VERSION
+        make -j $MAKEJ DESTDIR=./ PREFIX=.. AR=ar OS=mingw_nt ARCH=arm64 USE_ASM=No install-static
+        cd ../libvpx-$VPX_VERSION
+        ./configure --prefix=$INSTALL_PATH --enable-static --enable-pic --disable-examples --disable-unit-tests --target=arm64-win64-gcc
+        make -j $MAKEJ
+        make install
+        cd ../SVT-AV1-v$SVTAV1_VERSION
+        mkdir -p build_release
+        cd build_release
+        CC="gcc" CXX="g++" $CMAKE -G "MSYS Makefiles" $ARM64_CMAKE -DCMAKE_INSTALL_PREFIX=$INSTALL_PATH $LIBSVTAV1_CONFIG ..
+        make -j $MAKEJ
+        make install
+        cd ..
+        cd ../dav1d-$DAV1D_VERSION
+        meson setup build --prefix=$INSTALL_PATH $DAV1D_CONFIG --native-file ../windows-native.ini
+        cd build
+        meson compile
+        meson install
+        cd ..
+        cd ../shaderc-$SHADERC_VERSION
+        mkdir -p build_release
+        cd build_release
+        CC="gcc" CXX="g++" $CMAKE -G "MSYS Makefiles" $ARM64_CMAKE -DCMAKE_INSTALL_PREFIX=$INSTALL_PATH $SHADERC_CONFIG -DCMAKE_OBJECT_PATH_MAX=200 ..
+        make -j $MAKEJ
+        make install
+        cd ..
+        cp $INSTALL_PATH/lib/pkgconfig/shaderc_combined.pc $INSTALL_PATH/lib/pkgconfig/shaderc.pc
+        cd ../libplacebo-$LIBPLACEBO_VERSION
+        meson setup build --prefix=$INSTALL_PATH $LIBPLACEBO_CONFIG --native-file ../windows-native.ini
+        cd build
+        meson compile
+        meson install
+        sedinplace 's/^Libs: .*/& -lshaderc_combined/' $INSTALL_PATH/lib/pkgconfig/libplacebo.pc
+        cd ..
+        # libplacebo is linked statically, so its headers must not declare dllimport functions
+        EXTRA_CFLAGS="$EXTRA_CFLAGS -DPL_STATIC"
+        EXTRA_LIBS="$EXTRA_LIBS -lshlwapi -ldbghelp"
+        cd ../kvazaar-$KVAZAAR_VERSION
+        ./autogen.sh
+        CC="gcc" CFLAGS="-DKVZ_STATIC_LIB -O2" ./configure --prefix=$INSTALL_PATH --disable-shared --enable-static --build=aarch64-w64-mingw32
+        make -j $MAKEJ V=0
+        make install
+        cd ../ffmpeg-$FFMPEG_VERSION
+        # libc++ has a <version> header, and on a file system without case the VERSION of FFmpeg takes its place
+        mv VERSION RELEASE_VERSION
+        sedinplace 's/cat VERSION /cat RELEASE_VERSION /' ffbuild/version.sh
+        sedinplace 's/"VERSION"/"RELEASE_VERSION"/g' doc/doxy-wrapper.sh
+        PKG_CONFIG_PATH=../lib/pkgconfig/ ./configure --prefix=.. $DISABLE $ENABLE $EXTRA_CONFIG $ENABLE_VULKAN --enable-w32threads --enable-indev=dshow --target-os=mingw32 --arch=aarch64 --cc="gcc" --cxx="g++" --ld="g++" --ar="llvm-ar" --ranlib="llvm-ranlib" --extra-cflags="-DLIBXML_STATIC -DKVZ_STATIC_LIB -I../include/ -I../include/libxml2 -I../include/svt-av1 $EXTRA_CFLAGS" --extra-ldflags="-L../lib/" --extra-libs="-static-libgcc -static -lWs2_32 -lcrypt32 -lbcrypt -lpthread -lz -lm -lole32 -luuid $EXTRA_LIBS" || cat ffbuild/config.log
         make -j $MAKEJ
         make install
         ;;

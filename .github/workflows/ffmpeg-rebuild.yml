@@ -12,6 +12,7 @@ on:
           - linux-x86_64
           - linux-arm64
           - windows-x86_64
+          - windows-arm64
           - macosx-x86_64
           - macosx-arm64
 
@@ -23,8 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.platform == 'all' && '["linux-x86_64","linux-arm64","windows-x86_64","macosx-x86_64","macosx-arm64"]' || format('["{0}"]', inputs.platform)) }}
-    runs-on: ${{ matrix.platform == 'linux-x86_64' && 'ubuntu-22.04' || matrix.platform == 'linux-arm64' && 'ubuntu-22.04-arm' || matrix.platform == 'windows-x86_64' && 'windows-2022' || matrix.platform == 'macosx-x86_64' && 'macos-15-intel' || 'macos-15' }}
+        platform: ${{ fromJSON(inputs.platform == 'all' && '["linux-x86_64","linux-arm64","windows-x86_64","windows-arm64","macosx-x86_64","macosx-arm64"]' || format('["{0}"]', inputs.platform)) }}
+    runs-on: ${{ matrix.platform == 'linux-x86_64' && 'ubuntu-22.04' || matrix.platform == 'linux-arm64' && 'ubuntu-22.04-arm' || matrix.platform == 'windows-x86_64' && 'windows-2022' || matrix.platform == 'windows-arm64' && 'windows-11-arm' || matrix.platform == 'macosx-x86_64' && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 360
     defaults:
       run:
@@ -64,17 +65,32 @@ jobs:
           echo "LIBRARY_PATH=$(brew --prefix gcc@13)/lib/gcc/13" >> "$GITHUB_ENV"
           echo "DYLD_LIBRARY_PATH=$(brew --prefix gcc@13)/lib/gcc/13" >> "$GITHUB_ENV"
 
+      # THE ARM64 IMAGE COMES WITHOUT MSYS2, PINNED BY msys2_version AND msys2_sha256
+      - name: Install verified MSYS2 on Windows ARM64
+        if: matrix.platform == 'windows-arm64'
+        shell: pwsh
+        run: |
+          $version = ((Get-Content gradle.properties | Select-String '^msys2_version=').Line -split '=', 2)[1]
+          $hash = ((Get-Content gradle.properties | Select-String '^msys2_sha256=').Line -split '=', 2)[1]
+          New-Item -ItemType Directory -Force build | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/msys2/msys2-installer/releases/download/$version/msys2-base-x86_64-$($version.Replace('-', '')).sfx.exe" -OutFile build/msys2.exe -MaximumRetryCount 4 -RetryIntervalSec 15
+          if ((Get-FileHash build/msys2.exe -Algorithm SHA256).Hash -ine $hash) { throw 'MSYS2 SHA-256 mismatch' }
+          & ./build/msys2.exe -y '-oC:\'
+          if ($LASTEXITCODE -ne 0) { throw 'MSYS2 installation failed' }
+
       - name: Install Windows build prerequisites
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           & C:/msys64/usr/bin/bash.exe -lc 'pacman -Syu --noconfirm'
           & C:/msys64/usr/bin/bash.exe -lc 'pacman -Syu --noconfirm'
-          & C:/msys64/usr/bin/bash.exe -lc 'pacman -S --needed --noconfirm base-devel git unzip zip autoconf autoconf-archive automake libtool make patch diffutils mingw-w64-x86_64-gcc mingw-w64-x86_64-ninja mingw-w64-x86_64-pkgconf mingw-w64-x86_64-libtool mingw-w64-x86_64-meson mingw-w64-x86_64-nasm mingw-w64-x86_64-SDL2 mingw-w64-x86_64-ragel'
+          $environment, $prefix, $packages = if ('${{ matrix.platform }}' -eq 'windows-arm64') { 'CLANGARM64', 'mingw-w64-clang-aarch64', @('clang', 'gcc-compat', 'ninja', 'pkgconf', 'libtool', 'meson', 'nasm') }
+              else { 'MINGW64', 'mingw-w64-x86_64', @('gcc', 'ninja', 'pkgconf', 'libtool', 'meson', 'nasm', 'SDL2', 'ragel') }
+          & C:/msys64/usr/bin/bash.exe -lc "pacman -S --needed --noconfirm base-devel git unzip zip autoconf autoconf-archive automake libtool make patch diffutils $($packages.ForEach({ "$prefix-$_" }))"
           if ($LASTEXITCODE -ne 0) { throw 'MSYS2 prerequisites failed' }
           Add-Content $env:GITHUB_PATH 'C:/msys64/usr/bin'
-          Add-Content $env:GITHUB_PATH 'C:/msys64/mingw64/bin'
-          Add-Content $env:GITHUB_ENV 'MSYSTEM=MINGW64'
+          Add-Content $env:GITHUB_PATH "C:/msys64/$($environment.ToLowerInvariant())/bin"
+          Add-Content $env:GITHUB_ENV "MSYSTEM=$environment"
           Add-Content $env:GITHUB_ENV 'MSYS2_PATH_TYPE=inherit'
 
       - name: Install verified CMake and Meson
@@ -156,6 +172,13 @@ jobs:
         with:
           name: ffmpeg-windows-x86_64
           path: build/rebuilt/windows-x86_64
+          digest-mismatch: error
+
+      - name: Download Windows ARM64 candidate
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ffmpeg-windows-arm64
+          path: build/rebuilt/windows-arm64
           digest-mismatch: error
 
       - name: Download macOS x64 candidate

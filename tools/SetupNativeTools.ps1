@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('windows-x86_64', 'linux-x86_64', 'linux-arm64', 'macosx-x86_64', 'macosx-arm64')]
+    [ValidateSet('windows-x86_64', 'windows-arm64', 'linux-x86_64', 'linux-arm64', 'macosx-x86_64', 'macosx-arm64')]
     [string] $Platform
 )
 $ErrorActionPreference = 'Stop'
@@ -15,6 +15,7 @@ $directory = Join-Path $root 'build/native-tools'
 $cmake = $properties.cmake_version
 $cmakePlatform = switch ($Platform) {
     'windows-x86_64' { 'windows-x86_64' }
+    'windows-arm64' { 'windows-arm64' }
     'linux-x86_64' { 'linux-x86_64' }
     'linux-arm64' { 'linux-aarch64' }
     default { 'macos-universal' }

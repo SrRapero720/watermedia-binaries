@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @DisplayName("Native packers")
 public class RepackToolTest {
-    private static final String[] ARCHIVES = { "linux", "linux-arm64", "macos", "macos-arm64", "windows" };
+    private static final String[] ARCHIVES = { "linux", "linux-arm64", "macos", "macos-arm64", "windows", "windows-arm64" };
     private static final long TOOL_TIMEOUT_MS = 20_000L;
     private static final long KILL_TIMEOUT_MS = 5_000L;
 
@@ -55,10 +55,10 @@ public class RepackToolTest {
         try (final var output = Files.newOutputStream(directory.resolve("gradle.properties"))) { properties.store(output, null); }
         final Path resources = Files.createDirectories(directory.resolve("src/main/resources/libs"));
         final Path candidates = Files.createDirectory(directory.resolve("candidates"));
-        final String[] platforms = { "linux-x86_64", "linux-arm64", "macosx-x86_64", "macosx-arm64", "windows-x86_64" };
+        final String[] platforms = { "linux-x86_64", "linux-arm64", "macosx-x86_64", "macosx-arm64", "windows-x86_64", "windows-arm64" };
         final String[][] support = { { "libva.so.2", "libva-drm.so.2", "libdrm.so.2" },
                 {},
-                { "libatomic.1.dylib" }, { "libatomic.1.dylib" }, {} };
+                { "libatomic.1.dylib" }, { "libatomic.1.dylib" }, {}, {} };
         for (int i = 0; i < platforms.length; i++) {
             Files.writeString(resources.resolve("ffmpeg-" + ARCHIVES[i] + ".zip.xz"), "existing " + ARCHIVES[i]);
             final String platform = platforms[i];
@@ -274,8 +274,8 @@ public class RepackToolTest {
         void invalidFinalCandidatePreservesEveryInstalledArchive() throws Exception {
             final Run run = repack(this.directory, candidates(this.directory, true, false, false));
             assertNotEquals(0, run.exit(), run.log());
-            // THE FIRST FOUR PLATFORMS STAGED THEIR PACKAGES BEFORE THE LAST RECORD FAILED
-            assertTrue(run.log().contains("ffmpeg-macos-arm64.zip.xz:"), run.log());
+            // THE FIRST FIVE PLATFORMS STAGED THEIR PACKAGES BEFORE THE LAST RECORD FAILED
+            assertTrue(run.log().contains("ffmpeg-windows.zip.xz:"), run.log());
             assertTrue(run.log().contains("Candidate version or native verification record does not match"), run.log());
             assertInstalledArchivesKept(this.directory);
             assertFalse(Files.exists(this.directory.resolve("tools/ffmpeg-manifest.properties")), "the tool wrote a manifest");

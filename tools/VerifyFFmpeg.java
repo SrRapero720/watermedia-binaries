@@ -38,8 +38,9 @@ public final class VerifyFFmpeg {
         // CONFIGURE DROPS THESE FILTERS SILENTLY WHEN THE RECIPE'S glslc, libplacebo, D3D12 VIDEO PROCESSOR OR AMF HEADERS ARE MISSING
         final String os = System.getProperty("os.name").toLowerCase(Locale.ROOT);
         final var filters = new ArrayList<>(List.of("scale_vulkan", "libplacebo"));
-        if (os.startsWith("windows")) filters.addAll(List.of("scale_d3d12", "vpp_amf"));
-        else if (os.startsWith("linux") && System.getProperty("os.arch").equals("amd64")) filters.add("vpp_amf");
+        if (os.startsWith("windows")) filters.add("scale_d3d12");
+        // THE RECIPE TAKES THE AMF HEADERS ONLY ON WINDOWS AND LINUX X64
+        if (!os.startsWith("mac") && System.getProperty("os.arch").equals("amd64")) filters.add("vpp_amf");
         for (final String name: filters) {
             final var filter = avfilter.avfilter_get_by_name(name);
             if (filter == null || filter.isNull()) throw new IllegalStateException("FFmpeg lacks the " + name + " filter");
