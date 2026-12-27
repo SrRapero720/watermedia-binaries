@@ -30,12 +30,10 @@ sourceSets {
 
 def javacppVersion = ffmpeg_version.split('-', 2)[1]
 dependencies {
-    // THE API JAR OF THE REBUILT PRESET, NAMED AFTER THIS MODULE'S ffmpeg_version (SEE tools/NATIVE_REBUILD.md); THE CORE MERGES THE SAME FILE INTO ITS JAR
-    toolsCompileOnly files('libs/ffmpeg-' + ffmpeg_version + '.jar')
     toolsCompileOnly "org.bytedeco:javacpp:$javacppVersion"
     // RepackFFmpeg.java AND PackISPC.java WRITE XZ, CI RUNS THEM WITH THIS JAR ON THEIR CLASSPATH
     toolsCompileOnly "org.tukaani:xz:$xz_version"
-    // VerifyISPC.java RUNS THE BINDINGS OF THE CORE
+    // VerifyFFmpeg.java, VerifyTLS.java AND VerifyISPC.java RUN THE BINDINGS OF THE CORE
     toolsCompileOnly providerClasses
     library 'org.watermedia:watermedia'
     implementation "org.tukaani:xz:$xz_version"

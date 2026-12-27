@@ -1,0 +1,53 @@
+diff --git a/libavcodec/mjpegdec.c b/libavcodec/mjpegdec.c
+index 5eac84a215..87c68b21dd 100644
+--- a/libavcodec/mjpegdec.c
++++ b/libavcodec/mjpegdec.c
+@@ -309,7 +309,7 @@ int ff_mjpeg_decode_dht(MJpegDecodeContext *s)
+ 
+ int ff_mjpeg_decode_sof(MJpegDecodeContext *s)
+ {
+-    int len, nb_components, i, width, height, bits, ret, size_change;
++    int len, nb_components, i, width, height, bits, ret, size_change, offer_hwaccel;
+     unsigned pix_fmt_id;
+     int h_count[MAX_COMPONENTS] = { 0 };
+     int v_count[MAX_COMPONENTS] = { 0 };
+@@ -747,7 +747,11 @@ int ff_mjpeg_decode_sof(MJpegDecodeContext *s)
+             return AVERROR_BUG;
+         }
+ 
+-        if (s->avctx->pix_fmt == s->hwaccel_sw_pix_fmt && !size_change) {
++        /* The hwaccels only decode sequential Huffman frames, and their init
++         * does not know how the frame is coded. */
++        offer_hwaccel = !s->progressive && !s->lossless;
++        if (s->avctx->pix_fmt == s->hwaccel_sw_pix_fmt && !size_change &&
++            offer_hwaccel == s->hwaccel_offered) {
+             s->avctx->pix_fmt = s->hwaccel_pix_fmt;
+         } else {
+             enum AVPixelFormat pix_fmts[] = {
+@@ -761,11 +765,13 @@ int ff_mjpeg_decode_sof(MJpegDecodeContext *s)
+                 AV_PIX_FMT_NONE,
+             };
+             av_refstruct_unref(&s->hwaccel_picture_private);
+-            s->hwaccel_pix_fmt = ff_get_format(s->avctx, pix_fmts);
++            s->hwaccel_pix_fmt = ff_get_format(s->avctx, offer_hwaccel ? pix_fmts :
++                                               pix_fmts + FF_ARRAY_ELEMS(pix_fmts) - 2);
+             if (s->hwaccel_pix_fmt < 0)
+                 return AVERROR(EINVAL);
+ 
+             s->hwaccel_sw_pix_fmt = s->avctx->pix_fmt;
++            s->hwaccel_offered    = offer_hwaccel;
+             s->avctx->pix_fmt     = s->hwaccel_pix_fmt;
+         }
+ 
+diff --git a/libavcodec/mjpegdec.h b/libavcodec/mjpegdec.h
+index 9162de851f..86e631af66 100644
+--- a/libavcodec/mjpegdec.h
++++ b/libavcodec/mjpegdec.h
+@@ -172,6 +172,7 @@ typedef struct MJpegDecodeContext {
+ 
+     enum AVPixelFormat hwaccel_sw_pix_fmt;
+     enum AVPixelFormat hwaccel_pix_fmt;
++    int hwaccel_offered; ///< hwaccel_pix_fmt was negotiated with the hwaccel formats offered
+     void *hwaccel_picture_private;
+     struct JLSState *jls_state;
+ 

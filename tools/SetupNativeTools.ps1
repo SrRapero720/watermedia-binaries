@@ -11,14 +11,6 @@ foreach ($line in Get-Content -LiteralPath (Join-Path $root 'gradle.properties')
 }
 $directory = Join-Path $root 'build/native-tools'
 [IO.Directory]::CreateDirectory($directory) | Out-Null
-$maven = $properties.maven_version
-$archive = Join-Path $directory "apache-maven-$maven-bin.zip"
-if (!(Test-Path -LiteralPath $archive)) {
-    Invoke-WebRequest "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/$maven/apache-maven-$maven-bin.zip" -OutFile $archive
-}
-if ((Get-FileHash -LiteralPath $archive -Algorithm SHA512).Hash -ine $properties.maven_sha512) { throw 'Maven archive SHA-512 mismatch' }
-$mavenDirectory = Join-Path $directory "apache-maven-$maven"
-if (!(Test-Path -LiteralPath $mavenDirectory)) { Expand-Archive -LiteralPath $archive -DestinationPath $directory }
 
 $cmake = $properties.cmake_version
 $cmakePlatform = switch ($Platform) {
@@ -46,8 +38,7 @@ if (!(Test-Path -LiteralPath $cmakeDirectory)) {
     }
 }
 $cmakeBin = if ($Platform.StartsWith('macosx-')) { Join-Path $cmakeDirectory 'CMake.app/Contents/bin' } else { Join-Path $cmakeDirectory 'bin' }
-$mavenBin = Join-Path $mavenDirectory 'bin'
-$bins = @($cmakeBin, $mavenBin)
+$bins = @($cmakeBin)
 
 # THE DISTRIBUTION MESON IS TOO OLD FOR libplacebo ON LINUX; meson.py RUNS IN PLACE THROUGH A bin/meson LINK
 if ($Platform.StartsWith('linux-')) {
@@ -69,4 +60,4 @@ if ($Platform.StartsWith('linux-')) {
 }
 $env:PATH = ($bins -join [IO.Path]::PathSeparator) + [IO.Path]::PathSeparator + $env:PATH
 if ($env:GITHUB_PATH) { foreach ($bin in $bins) { Add-Content $env:GITHUB_PATH $bin } }
-Write-Output "Verified Maven $maven, CMake $cmake$(if ($meson) { " and Meson $meson" }) in $directory"
+Write-Output "Verified CMake $cmake$(if ($meson) { " and Meson $meson" }) in $directory"

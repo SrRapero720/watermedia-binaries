@@ -1,7 +1,7 @@
-import org.bytedeco.ffmpeg.avformat.AVFormatContext;
-import org.bytedeco.ffmpeg.avformat.AVIOContext;
-import org.bytedeco.ffmpeg.avutil.AVDictionary;
-import org.bytedeco.ffmpeg.global.*;
+import org.watermedia.natives.ffmpeg.avformat.AVFormatContext;
+import org.watermedia.natives.ffmpeg.avformat.AVIOContext;
+import org.watermedia.natives.ffmpeg.avutil.AVDictionary;
+import org.watermedia.natives.ffmpeg.global.*;
 import org.bytedeco.javacpp.BytePointer;
 import org.bytedeco.javacpp.IntPointer;
 import org.bytedeco.javacpp.Pointer;
@@ -14,13 +14,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
-import java.util.zip.ZipFile;
 
-/** Verifies a rebuilt classifier in its native operating system before it becomes a release candidate. */
+/** Verifies rebuilt natives in their own operating system before they become a release candidate. */
 public final class VerifyFFmpeg {
     public static void main(final String[] args) throws Exception {
         if (args.length != 5 && args.length != 6)
-            throw new IllegalArgumentException("Usage: VerifyFFmpeg <version> <libxml2> <openssl> <classifier> <dash> [lgpl|gpl]");
+            throw new IllegalArgumentException("Usage: VerifyFFmpeg <version> <libxml2> <openssl> <natives> <dash> [lgpl|gpl]");
         final String expectedVariant = args.length == 6 ? args[5] : null;
         if (expectedVariant != null && !expectedVariant.equals("lgpl") && !expectedVariant.equals("gpl"))
             throw new IllegalArgumentException("Unknown FFmpeg recipe variant: " + expectedVariant);
@@ -126,22 +125,20 @@ public final class VerifyFFmpeg {
         // AND libavutil NO libcrypto OF ITS OWN (THE OpenSSL NAME OF ITS PROVIDERS)
         final String[] xml = args[1].split("\\.");
         final String expected = Integer.toString(Integer.parseInt(xml[0]) * 10000 + Integer.parseInt(xml[1]) * 100 + Integer.parseInt(xml[2]));
-        try (final var archive = new ZipFile(args[3])) {
-            for (final String component: new String[] { "avformat", "avutil" }) {
-                final var files = archive.stream().filter(entry -> entry.getName().substring(entry.getName().lastIndexOf('/') + 1)
-                        .matches("(?:lib)?" + component + "[.-].*(?:dll|dylib|so\\.\\d+)")).toList();
-                if (files.size() != 1) throw new IllegalStateException("Expected exactly one lib" + component + " shared library");
-                try (final var input = archive.getInputStream(files.get(0))) {
-                    final String bytes = new String(input.readAllBytes(), StandardCharsets.ISO_8859_1);
-                    if (component.equals("avutil")) {
-                        if (bytes.contains("OpenSSL")) throw new IllegalStateException("libavutil links a libcrypto of its own");
-                        continue;
-                    }
-                    if (!bytes.contains("\0" + expected + "\0") || bytes.contains("\0" + "20912" + "\0"))
-                        throw new IllegalStateException("libavformat does not identify the patched libxml2 version");
-                    if (!bytes.contains("OpenSSL " + args[2] + " ")) throw new IllegalStateException("libavformat does not identify the patched OpenSSL version");
-                }
+        for (final String component: new String[] { "avformat", "avutil" }) {
+            final List<Path> files;
+            try (final var natives = Files.list(Path.of(args[3]))) {
+                files = natives.filter(file -> file.getFileName().toString().matches("(?:lib)?" + component + "[.-].*(?:dll|dylib|so\\.\\d+)")).toList();
             }
+            if (files.size() != 1) throw new IllegalStateException("Expected exactly one lib" + component + " shared library");
+            final String bytes = Files.readString(files.get(0), StandardCharsets.ISO_8859_1);
+            if (component.equals("avutil")) {
+                if (bytes.contains("OpenSSL")) throw new IllegalStateException("libavutil links a libcrypto of its own");
+                continue;
+            }
+            if (!bytes.contains("\0" + expected + "\0") || bytes.contains("\0" + "20912" + "\0"))
+                throw new IllegalStateException("libavformat does not identify the patched libxml2 version");
+            if (!bytes.contains("OpenSSL " + args[2] + " ")) throw new IllegalStateException("libavformat does not identify the patched OpenSSL version");
         }
 
         // THE LOCAL DASH FIXTURE PLAYS, WHILE A RECURSIVE-ENTITY MANIFEST IS REFUSED

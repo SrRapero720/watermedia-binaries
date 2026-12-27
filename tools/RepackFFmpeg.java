@@ -8,28 +8,24 @@ import org.tukaani.xz.XZOutputStream;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
@@ -65,19 +61,14 @@ public final class RepackFFmpeg {
         platforms.put("windows", "windows-x86_64");
         final Path staging = Files.createDirectories(root.resolve("build/ffmpeg-packages"));
         final Path resources = Files.createDirectories(root.resolve("src/main/resources/libs"));
-        final byte[] buffer = new byte[65_536];
         final byte[] versionBytes = version.getBytes(StandardCharsets.UTF_8);
         // AVOID THE JDK'S 1980-01-01 SENTINEL, WHICH ADDS TIME ZONE DEPENDENT METADATA
         final var timestamp = LocalDateTime.of(1980, 1, 2, 0, 0);
 
         // THE DECLARED PROVENANCE GOES INTO THE MANIFEST, AND EVERY CANDIDATE RECORD MUST REPEAT IT
         final var manifest = new StringBuilder("version=" + version + "\nvariant=" + variant + "\nlicense=" + license + "\ncompression=XZ\nlevel=" + level + "\n");
-        manifest.append("source.kind=rebuilt\n");
         final Map<String, String> metadata = new LinkedHashMap<>();
-        metadata.put("ffmpeg_source_repository", "source.repository");
-        metadata.put("ffmpeg_source_ref", "source.ref");
-        metadata.put("ffmpeg_source_commit", "source.commit");
-        metadata.put("ffmpeg_source_sha256", "source.sha256");
+        metadata.put("ffmpeg_sha256", "ffmpeg.sha256");
         metadata.put("libxml2_version", "libxml2.version");
         metadata.put("libxml2_sha256", "libxml2.sha256");
         metadata.put("openssl_version", "openssl.version");
@@ -86,8 +77,6 @@ public final class RepackFFmpeg {
         metadata.put("vulkan_headers_sha256", "vulkan.headers.sha256");
         metadata.put("dav1d_version", "dav1d.version");
         metadata.put("dav1d_sha256", "dav1d.sha256");
-        metadata.put("ffmpeg_headers_patch_sha256", "headers.patch.sha256");
-        metadata.put("ffmpeg_keepalive_patch_sha256", "keepalive.patch.sha256");
         for (final var entry: metadata.entrySet()) {
             final String value = properties.getProperty(entry.getKey());
             if (value == null || value.isBlank()) continue;
@@ -97,25 +86,18 @@ public final class RepackFFmpeg {
             manifest.append(entry.getValue()).append('=').append(value).append('\n');
         }
 
-        // EACH PLATFORM: CHECK ITS CANDIDATE RECORD, REPACK ITS NATIVES INTO A FLAT STAGED ZIP AND READ THE ZIP BACK
-        Path wrapper = null;
+        // EACH PLATFORM: CHECK ITS CANDIDATE RECORD, PACK ITS NATIVES INTO A FLAT STAGED ZIP AND READ THE ZIP BACK
+        String bindings = null;
         for (final var platform: platforms.entrySet()) {
-            final URI uri;
-            final Path source;
-            final String expected;
             final Path candidate = rebuilt.resolve(platform.getValue());
             final var record = new Properties();
             try (final var input = Files.newInputStream(candidate.resolve("build.properties"))) {
                 record.load(input);
             }
-            final String base = "ffmpeg-" + version + "-" + platform.getValue();
-            final String name = record.getProperty("archive", "");
-            final String verification = record.getProperty("verification", "");
-            final Set<String> checks = new HashSet<>(List.of(verification.split(",", -1)));
+            final Set<String> checks = new HashSet<>(List.of(record.getProperty("verification", "").split(",", -1)));
             final Set<String> requiredChecks = Set.of("JNI-wrappers", "vulkan-bindings", "vulkan-filters", "libkvazaar", "libdav1d", "trimmed-codecs",
                     "single-libcrypto", "DASH", "recursive-entities", "imports-closure", "clean-environment", "TLS", "HTTP-headers");
             if (!version.equals(record.getProperty("version")) || !platform.getValue().equals(record.getProperty("platform"))
-                        || !name.matches(Pattern.quote(base) + "(?:-[A-Za-z0-9_+.-]+)?\\.jar")
                         || !variant.equals(record.getProperty("variant"))
                         || !license.equals(record.getProperty("license"))
                         || !checks.containsAll(requiredChecks))
@@ -128,91 +110,68 @@ public final class RepackFFmpeg {
                         throw new IOException("Candidate provenance mismatch for " + entry.getValue() + ": " + candidate);
                 }
             }
-            source = candidate.resolve(name);
-            final String recipeHash = record.getProperty("recipe.sha256");
-            if (recipeHash == null || !recipeHash.matches("[a-fA-F0-9]{64}"))
-                throw new IOException("Candidate recipe SHA-256 is missing or invalid: " + candidate);
-            final String candidateHash = record.getProperty("archive.sha256");
-            if (candidateHash == null || !candidateHash.matches("[a-fA-F0-9]{64}") || !hash(source, "SHA-256").equalsIgnoreCase(candidateHash))
-                throw new IOException("Candidate archive SHA-256 mismatch: " + source);
-            expected = hash(source, "SHA-1");
-            uri = URI.create("rebuilt:" + properties.getProperty("ffmpeg_source_ref", version) + "/" + name);
-            // THE JAVA WRAPPERS OF THE SAME BUILD, VERIFIED AGAINST THESE NATIVES; THE FIRST PLATFORM'S COPY SHIPS NEXT TO THE CORE
-            final String wrapperHash = record.getProperty("wrapper.sha256", "");
-            final Path wrapperFile = candidate.resolve(record.getProperty("wrapper", ""));
-            if (!("ffmpeg-" + version + ".jar").equals(record.getProperty("wrapper")) || !wrapperHash.matches("[a-fA-F0-9]{64}")
-                    || !hash(wrapperFile, "SHA-256").equalsIgnoreCase(wrapperHash))
-                throw new IOException("Candidate Java wrapper SHA-256 mismatch: " + candidate);
-            if (wrapper == null) wrapper = wrapperFile;
+            final String recipeHash = record.getProperty("recipe.sha256", "");
+            final String bindingsHash = record.getProperty("bindings.sha256", "");
+            if (!recipeHash.matches("[a-f0-9]{64}") || !bindingsHash.matches("[a-f0-9]{64}"))
+                throw new IOException("Candidate recipe or bindings SHA-256 is missing or invalid: " + candidate);
+            // THE CORE HAS ONE SET OF JAVA BINDINGS, SO THE GLUE OF EVERY PLATFORM COMES FROM THE SAME ONE
+            if (bindings == null) {
+                bindings = bindingsHash;
+                manifest.append("bindings.sha256=").append(bindings).append('\n');
+            }
+            if (!bindings.equals(bindingsHash)) throw new IOException("Candidate built from other Java bindings: " + candidate);
 
-            final String extension = name.substring(base.length(), name.length() - ".jar".length());
-            final String prefix = "org/bytedeco/ffmpeg/" + platform.getValue() + extension + "/";
-            final Path output = staging.resolve("ffmpeg-" + platform.getKey() + ".zip.xz");
+            // THE FOLDER HOLDS EVERY NATIVE OF THE RECORD AND NOTHING ELSE
+            final var libraries = new TreeMap<String, Path>();
+            try (final var files = Files.list(candidate.resolve("natives"))) {
+                for (final Path file: files.toList()) libraries.put(file.getFileName().toString(), file);
+            }
+            for (final String file: libraries.keySet()) {
+                if (!file.matches("[a-zA-Z0-9_+.-]+(?:\\.dll|\\.dylib|\\.so(?:\\.\\d+)*)"))
+                    throw new IOException("Native library name cannot be represented safely in the flat manifest: " + file);
+                // WATERMEDIA NEVER LOADS libavdevice, NOR ALSA, WHICH ONLY libavdevice IMPORTS
+                if (file.matches("(?:lib)?(?:jniwm)?avdevice[.-].*|libasound\\..*")) throw new IOException("Native that never ships: " + file);
+            }
+            for (final String component: new String[]{"avcodec", "avfilter", "avformat", "avutil", "swresample", "swscale"}) {
+                final boolean nativePresent = libraries.keySet().stream().anyMatch(file -> file.matches("(?:lib)?" + component + "[.-].*"));
+                final boolean jniPresent = libraries.keySet().stream().anyMatch(file -> file.matches("(?:lib)?jniwm" + component + "\\..*"));
+                if (!nativePresent || !jniPresent) throw new IOException("Missing native or JNI component: " + component);
+            }
             final Map<String, String> hashes = new TreeMap<>();
-            try (final ZipFile jar = new ZipFile(source.toFile())) {
-                final var libraries = new TreeMap<String, ZipEntry>();
-                for (final var entry: jar.stream().toList()) {
-                    if (entry.isDirectory() || !entry.getName().startsWith(prefix)) continue;
-                    final String file = entry.getName().substring(prefix.length());
-                    if (!file.matches("(?s).*(?:\\.dll|\\.dylib|\\.so(?:\\.\\d+)*)")) continue;
-                    if (!file.matches("[a-zA-Z0-9_+.-]+(?:\\.dll|\\.dylib|\\.so(?:\\.\\d+)*)"))
-                        throw new IOException("Native library name cannot be represented safely in the flat manifest: " + file);
-                    // RebuildFFmpeg TAKES libavdevice AND ALSA OUT OF THE CANDIDATE: WATERMEDIA NEVER LOADS THEM
-                    if (file.matches("(?:lib)?(?:jni)?avdevice[.-].*|libasound\\..*")) throw new IOException("Native that never ships: " + file);
-                    if (libraries.put(file, entry) != null) throw new IOException("Duplicate native: " + file);
-                }
-                for (final String component: new String[]{"avcodec", "avfilter", "avformat", "avutil", "swresample", "swscale"}) {
-                    final boolean nativePresent = libraries.keySet().stream().anyMatch(file -> file.matches("(?:lib)?" + component + "[.-].*"));
-                    final boolean jniPresent = libraries.keySet().stream().anyMatch(file -> file.matches("(?:lib)?jni" + component + "\\..*"));
-                    if (!nativePresent || !jniPresent) throw new IOException("Missing native or JNI component: " + component);
-                }
-                // A ZIP OF STORED NATIVES IN ONE XZ STREAM, SO ONE DICTIONARY SPANS EVERY LIBRARY: THE BCJ FILTER OF THE PLATFORM'S CPU TURNS
-                // RELATIVE CALL TARGETS INTO ABSOLUTE ONES THAT REPEAT, THEN LZMA2 AT THE xz -9 PRESET WITH A 32 MiB DICTIONARY
-                final var lzma2 = new LZMA2Options(level);
-                lzma2.setDictSize(DICTIONARY_BYTES);
-                final FilterOptions[] filters = { platform.getValue().endsWith("-arm64") ? new ARM64Options() : new X86Options(), lzma2 };
-                try (final var zip = new ZipOutputStream(new XZOutputStream(new BufferedOutputStream(Files.newOutputStream(output)), filters))) {
-                    for (final var library: libraries.entrySet()) {
-                        final var entry = new ZipEntry(library.getKey());
-                        entry.setTimeLocal(timestamp);
-                        entry.setMethod(ZipEntry.STORED);
-                        entry.setSize(library.getValue().getSize());
-                        entry.setCompressedSize(library.getValue().getSize());
-                        entry.setCrc(library.getValue().getCrc());
-                        zip.putNextEntry(entry);
-                        final var crc = new CRC32();
-                        final var digest = MessageDigest.getInstance("SHA-256");
-                        long size = 0;
-                        try (final InputStream input = jar.getInputStream(library.getValue())) {
-                            int count;
-                            while ((count = input.read(buffer)) != -1) {
-                                zip.write(buffer, 0, count);
-                                crc.update(buffer, 0, count);
-                                digest.update(buffer, 0, count);
-                                size += count;
-                            }
-                        }
-                        if (size != library.getValue().getSize() || crc.getValue() != library.getValue().getCrc())
-                            throw new IOException("Source native CRC or size mismatch: " + library.getKey());
-                        hashes.put(library.getKey(), HexFormat.of().formatHex(digest.digest()));
-                        zip.closeEntry();
-                    }
-                    // WRITE THE VERSION LAST SO AN INTERRUPTED EXTRACTION CANNOT LOOK COMPLETE
-                    final var marker = new ZipEntry("version.cfg");
-                    final var markerCrc = new CRC32();
-                    markerCrc.update(versionBytes);
-                    marker.setTimeLocal(timestamp);
-                    marker.setMethod(ZipEntry.STORED);
-                    marker.setSize(versionBytes.length);
-                    marker.setCompressedSize(versionBytes.length);
-                    marker.setCrc(markerCrc.getValue());
-                    zip.putNextEntry(marker);
-                    zip.write(versionBytes);
+            for (final String key: record.stringPropertyNames()) {
+                if (key.startsWith("native.") && key.endsWith(".sha256"))
+                    hashes.put(key.substring("native.".length(), key.length() - ".sha256".length()), record.getProperty(key));
+            }
+            if (!hashes.keySet().equals(libraries.keySet())) throw new IOException("Candidate natives do not match their record: " + candidate);
+
+            // A ZIP OF STORED NATIVES IN ONE XZ STREAM, SO ONE DICTIONARY SPANS EVERY LIBRARY: THE BCJ FILTER OF THE PLATFORM'S CPU TURNS
+            // RELATIVE CALL TARGETS INTO ABSOLUTE ONES THAT REPEAT, THEN LZMA2 AT THE xz -9 PRESET WITH A 32 MiB DICTIONARY
+            final Path output = staging.resolve("ffmpeg-" + platform.getKey() + ".zip.xz");
+            final var lzma2 = new LZMA2Options(level);
+            lzma2.setDictSize(DICTIONARY_BYTES);
+            final FilterOptions[] filters = { platform.getValue().endsWith("-arm64") ? new ARM64Options() : new X86Options(), lzma2 };
+            // THE VERSION GOES LAST SO AN INTERRUPTED EXTRACTION CANNOT LOOK COMPLETE
+            final List<String> names = new ArrayList<>(libraries.keySet());
+            names.add("version.cfg");
+            try (final var zip = new ZipOutputStream(new XZOutputStream(new BufferedOutputStream(Files.newOutputStream(output)), filters))) {
+                for (final String name: names) {
+                    final byte[] bytes = name.equals("version.cfg") ? versionBytes : Files.readAllBytes(libraries.get(name));
+                    if (hashes.containsKey(name) && !hash(bytes).equals(hashes.get(name))) throw new IOException("Candidate native SHA-256 mismatch: " + libraries.get(name));
+                    final var crc = new CRC32();
+                    crc.update(bytes);
+                    final var entry = new ZipEntry(name);
+                    entry.setTimeLocal(timestamp);
+                    entry.setMethod(ZipEntry.STORED);
+                    entry.setSize(bytes.length);
+                    entry.setCompressedSize(bytes.length);
+                    entry.setCrc(crc.getValue());
+                    zip.putNextEntry(entry);
+                    zip.write(bytes);
                     zip.closeEntry();
                 }
             }
 
-            // READ BACK EVERY BYTE AS NativeArchive DOES AND COMPARE BOTH CRC AND SHA-256 AGAINST THE VERIFIED SOURCE, THE MARKER LAST,
+            // READ BACK EVERY BYTE AS NativeArchive DOES AND COMPARE ITS SHA-256 AGAINST THE VERIFIED SOURCE, THE MARKER LAST,
             // THEN DRAIN THE XZ STREAM SO ITS CHECKS AND INDEX GET VALIDATED TOO
             final var verified = new HashSet<String>();
             String last = null;
@@ -221,19 +180,7 @@ public final class RepackFFmpeg {
                 while ((entry = zip.getNextEntry()) != null) {
                     if (entry.getMethod() != ZipEntry.STORED || !verified.add(entry.getName()))
                         throw new IOException("Invalid archive entry: " + entry.getName());
-                    final var digest = MessageDigest.getInstance("SHA-256");
-                    final var crc = new CRC32();
-                    long size = 0;
-                    int count;
-                    while ((count = zip.read(buffer)) != -1) {
-                        crc.update(buffer, 0, count);
-                        digest.update(buffer, 0, count);
-                        size += count;
-                    }
-                    final String wanted = entry.getName().equals("version.cfg")
-                            ? HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(versionBytes)) : hashes.get(entry.getName());
-                    if (size != entry.getSize() || crc.getValue() != entry.getCrc()
-                            || !HexFormat.of().formatHex(digest.digest()).equals(wanted))
+                    if (!hash(zip.readAllBytes()).equals(entry.getName().equals("version.cfg") ? hash(versionBytes) : hashes.get(entry.getName())))
                         throw new IOException("Repacked native verification failed: " + entry.getName());
                     last = entry.getName();
                 }
@@ -241,20 +188,16 @@ public final class RepackFFmpeg {
             }
             if (verified.size() != hashes.size() + 1 || !"version.cfg".equals(last)) throw new IOException("Incomplete native archive: " + output);
             final String key = platform.getKey();
-            manifest.append('\n').append(key).append(".source=").append(uri).append('\n')
-                    .append(key).append(".source.sha1=").append(expected).append('\n')
-                    .append(key).append(".source.sha256=").append(hash(source, "SHA-256")).append('\n')
-                    .append(key).append(".source.bytes=").append(Files.size(source)).append('\n')
-                    .append(key).append(".archive=").append(output.getFileName()).append('\n')
-                    .append(key).append(".archive.sha256=").append(hash(output, "SHA-256")).append('\n')
+            final String archiveHash = hash(Files.readAllBytes(output));
+            manifest.append('\n').append(key).append(".archive=").append(output.getFileName()).append('\n')
+                    .append(key).append(".archive.sha256=").append(archiveHash).append('\n')
                     .append(key).append(".archive.bytes=").append(Files.size(output)).append('\n')
-                    .append(key).append(".libraries=").append(hashes.size()).append('\n');
-            manifest.append(key).append(".recipe.sha256=").append(recipeHash.toLowerCase(Locale.ROOT)).append('\n');
-            manifest.append(key).append(".wrapper.sha256=").append(wrapperHash.toLowerCase(Locale.ROOT)).append('\n');
+                    .append(key).append(".libraries=").append(hashes.size()).append('\n')
+                    .append(key).append(".recipe.sha256=").append(recipeHash).append('\n');
             for (final var library: hashes.entrySet()) {
                 manifest.append(key).append(".native.").append(library.getKey()).append(".sha256=").append(library.getValue()).append('\n');
             }
-            System.out.println(output.getFileName() + ": " + hashes.size() + " libraries, " + Files.size(output) + " bytes, SHA-256 " + hash(output, "SHA-256"));
+            System.out.println(output.getFileName() + ": " + hashes.size() + " libraries, " + Files.size(output) + " bytes, SHA-256 " + archiveHash);
         }
 
         // INSTALL ONLY AFTER ALL FIVE PACKAGES HAVE PASSED VERIFICATION; AN UNCHANGED ARCHIVE KEEPS ITS FILE AND THE DEFLATE ZIP OF
@@ -262,27 +205,17 @@ public final class RepackFFmpeg {
         for (final String platform: platforms.keySet()) {
             final String file = "ffmpeg-" + platform + ".zip.xz";
             final Path output = resources.resolve(file);
-            if (Files.isRegularFile(output) && hash(output, "SHA-256").equals(hash(staging.resolve(file), "SHA-256"))) Files.delete(staging.resolve(file));
+            if (Files.isRegularFile(output) && Files.mismatch(output, staging.resolve(file)) == -1L) Files.delete(staging.resolve(file));
             else Files.move(staging.resolve(file), output, StandardCopyOption.REPLACE_EXISTING);
             Files.deleteIfExists(resources.resolve("ffmpeg-" + platform + ".zip"));
         }
-        final Path library = Files.createDirectories(root.resolve("libs")).resolve("ffmpeg-" + version + ".jar");
-        if (!Files.isRegularFile(library) || !hash(library, "SHA-256").equals(hash(wrapper, "SHA-256")))
-            Files.copy(wrapper, library, StandardCopyOption.REPLACE_EXISTING);
-        manifest.append("\nwrapper.sha256=").append(hash(library, "SHA-256")).append('\n');
         final Path record = tools.resolve("ffmpeg-manifest.properties");
         if (!Files.isRegularFile(record) || !Files.readString(record).contentEquals(manifest))
             Files.writeString(record, manifest, StandardCharsets.UTF_8);
     }
 
     // UTILITY
-    private static String hash(final Path file, final String algorithm) throws Exception {
-        final var digest = MessageDigest.getInstance(algorithm);
-        try (final var input = Files.newInputStream(file)) {
-            final byte[] buffer = new byte[65_536];
-            int count;
-            while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
-        }
-        return HexFormat.of().formatHex(digest.digest());
+    private static String hash(final byte[] bytes) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     }
 }

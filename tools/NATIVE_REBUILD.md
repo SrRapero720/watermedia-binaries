@@ -1,60 +1,66 @@
 # Native rebuilds
 
-The upstream recipe links libxml2 2.9.12 and OpenSSL 3.5.7 statically. `RebuildFFmpeg.ps1` builds the
-preset as `9.0.3-1.5.14` and prepares the suffix-free LGPL recipe with
-libxml2 2.15.4 and OpenSSL 3.5.8. The preset sources come from the `ffmpeg_source_repository` fork
-(`SrRapero720/javacpp-presets`, branch `ffmpeg-watermedia-custom`), which upgrades the JavaCPP Presets master to
-FFmpeg 9.0.3 with `libavutil/hwcontext_vulkan.h` mapped into the `avutil` preset (`AVVulkanDeviceContext`,
-`AVVulkanFramesContext`, `AVVkFrame` and the `av_vk_*` functions of `org.bytedeco.ffmpeg.global.avutil`) so WaterMedia
-can decode on its own Vulkan device, and carries the upstream export fix for decoded Vulkan frames.
-The fork's recipe also builds shaderc and libplacebo statically, so FFmpeg compiles its Vulkan shaders with that
-`glslc` and links the `libplacebo` filter, adds the AMF headers (Windows and Linux x64) and the D3D12 video processor
-header (Windows) for the AMF and D3D12 filters, and links the Kvazaar HEVC encoder statically on every platform.
-On the five desktop platforms it decodes AV1 with dav1d instead of libaom (`dav1d_version` and `dav1d_sha256` pin the
-release archive) and leaves out speex, OpenCORE AMR, VisualOn AMR-WB, libwebp, FreeType, HarfBuzz and zimg. It also
-disables the PNG, APNG, GIF, JPEG, WebP and Netpbm components that WaterMedia replaces, apart from the `png` and `mjpeg`
-decoders of video streams and cover art, drops the libvpx, OpenH264 and Opus decoders that the native ones shadow, and
-keeps the OpenSSL fallback of `av_random_bytes()` from linking a second libcrypto into libavutil.
-The commit, source archive hash and native dependency versions are pinned in `gradle.properties`.
-The master preset declares `1.5.15-SNAPSHOT`, whose JavaCPP only bumps the version of the `1.5.14` release, so the
-script sets the presets parent to the JavaCPP version of `ffmpeg_version`: Maven resolves the JavaCPP `1.5.14` release
-from Maven Central and `javacpp_sha256` pins that jar. The script also removes master's desktop OpenCL override, its
-Windows D3D11 sharing check and the OpenCL Maven artifacts, so libavutil never requires an OpenCL loader.
-The Maven build also produces the Java wrappers
-(`ffmpeg/target/ffmpeg.jar`) that match those JNI libraries: each candidate carries its copy as
-`ffmpeg-<version>.jar`, the repacker installs the first verified one as `libs/ffmpeg-<version>.jar`, and the
-core merges that file into its jar instead of the Maven Central artifact.
-All five archives and `libs/ffmpeg-<version>.jar` come from the `FFmpeg Rebuild` workflow run over that commit.
-The default LGPL recipe removes x264 and x265 variables, downloads, extraction and all 13 platform build
-blocks. It never passes `--enable-gpl`; `--enable-version3` remains required by the enabled dependencies.
-To select GPL, set `ffmpeg_variant=gpl` and the corresponding `ffmpeg_license` in `gradle.properties`.
-That profile retains x264/x265 and the upstream GPL Maven profile, and produces the `-gpl` classifier.
-Both profiles keep the native integrity and behavior checks. Other build versions require matching
-JavaCPP sources, bindings and checksums; runtime loading does not impose a fixed version or license.
-FFmpeg 9.0.3 verifies certificates by default and pins numeric hosts to the certificate's IP identity.
-The fork's recipe applies `ffmpeg-tls.patch`, which carries the trust options (`tls_verify`, `ca_file`) through
-HTTP, HLS and DASH, including manifests read from local files, and `ffmpeg-tls-winstore.patch`, which loads the
-Windows ROOT store when no `ca_file` is given; on Linux and macOS its OpenSSL reads the system certificates from `/etc/ssl`.
-`RebuildFFmpeg.ps1` applies the checksum-pinned `ffmpeg-headers.patch` right after them; it binds sensitive HTTP
-headers to their original request origin across redirects and nested streams. Its checksum is required for
-candidates using this recipe.
-After it comes the checksum-pinned `ffmpeg-http-keepalive.patch` (13 changes of `libavformat/http.c`, `http.h` and
-`doc/protocols.texi`, listed in its header). FFmpeg 9.0.3 already reuses a connection only for the host it is
-connected to (e7e9e6399c, the backport of b66d2aca0f), and ends a chunked reply of unknown length cleanly instead of
-reconnecting (ac1c6e003f, the backport of 6865eb18f8), which live HLS segments need. The patch
-keeps a second connection for the other host of a redirect, so an HLS segment that its CDN redirects every time costs
-one handshake instead of two, and it resends a request once on a new connection when a kept one dies before any reply.
-A proxy connection is reused only for the same origin, a new request reuses a context only for the hosts of the
-previous one, every reply resets its leftover gzip input, ICY interval and Retry-After, and a reply without a status
-line or with an overflowing chunk size is refused. Kept connections are checked before reuse and closed once requests
-stop using them. Its checksum is required for candidates using this recipe too.
-The fork's recipe then applies `ffmpeg-mjpeg-hwaccel.patch`, which offers the NVDEC and VA-API hwaccels only to
-sequential JPEG frames: both decode baseline JPEG only, and a progressive frame handed to them failed with no picture.
-Custom candidates may supply equivalent capabilities through different sources; the packer checks
-the declared provenance and artifact hashes, while native behavior must be verified on its target platform.
-`Authorization`, `Proxy-Authorization`, `Cookie`, `Cookie2` and `X-WaterMedia-Token` are retained only
-for the original origin. Foreign requests regenerate `Host` and cannot send or collect its cookies;
-same-origin requests retain the caller's headers.
+FFmpeg 9.0.3 is compiled here for Windows x64 and for Linux and macOS, each on x64 and ARM64. Nothing is taken from Maven Central
+but JavaCPP itself, and FFmpeg's sources are never committed: the scripts download its release and check its SHA-256.
+
+| Where | What |
+| --- | --- |
+| `ffmpeg/cppbuild.sh` | The recipe: downloads, patches and compiles FFmpeg and the libraries it links statically |
+| `ffmpeg/*.patch` | The patches of the recipe |
+| `ffmpeg/log_callback.h` | What JavaCPP needs besides FFmpeg to compile the JNI glue |
+| `src/main/java/org/watermedia/natives/ffmpeg` in the core | The Java bindings, the only source of the glue: a change there needs new natives |
+| `gradle.properties` | The versions and SHA-256 of FFmpeg, libxml2, OpenSSL, dav1d, the Vulkan headers and JavaCPP |
+| `tools/RebuildFFmpeg.ps1` | Runs the recipe, compiles the glue and verifies the result |
+| `tools/RepackFFmpeg.java` | Packs the five platforms into the jar's resources |
+
+The recipe and the presets of the bindings come from the
+[JavaCPP Presets](https://github.com/bytedeco/javacpp-presets/tree/master/ffmpeg) of bytedeco (`ffmpeg/LICENSE.txt`),
+cut down to what WaterMedia ships. To bring a change of theirs, read the diff of their `ffmpeg/` folder and apply by hand
+what concerns our platforms.
+
+## What the recipe builds
+
+It is an LGPL build: x264, x265 and `--enable-gpl` are not in it. A user who wants a GPL FFmpeg brings his own through
+`codecs.ffmpeg.customPath`. `--enable-version3` stays, since the dependencies require it.
+
+- libxml2 2.15.4 and OpenSSL 3.5.8 are linked statically into libavformat. libavutil never links a libcrypto of its own:
+  the recipe removes the OpenSSL fallback of `av_random_bytes()`.
+- AV1 decodes with dav1d and encodes with SVT-AV1, HEVC encodes with Kvazaar and H.264 with OpenH264.
+- shaderc and libplacebo are static too: FFmpeg compiles its Vulkan shaders with that `glslc` and links the `libplacebo`
+  filter. Windows takes the D3D12 video processor header of mingw-w64 14, and Windows and Linux x64 the AMF ones.
+- The PNG, APNG, GIF, JPEG, WebP and Netpbm components that WaterMedia replaces are off, apart from the `png` and `mjpeg`
+  decoders of video streams and cover art. The libvpx, OpenH264 and Opus decoders that the native ones shadow are off too.
+- OpenCL is off, so libavutil never requires an OpenCL loader. VDPAU is off as well.
+
+The Vulkan-Headers release of `vulkan_headers_version` goes first on `CPATH`, so FFmpeg's configure and the glue of
+`hwcontext_vulkan.h` use the same headers on every host. FFmpeg loads the Vulkan loader at runtime, nothing links it.
+
+### Patches
+
+- `ffmpeg.patch` and `ffmpeg-vulkan.patch`: the changes of bytedeco and the export fix for decoded Vulkan frames.
+- `ffmpeg-v4l2-request-20847-ffmpeg-9.0.patch`: hardware decoding through the V4L2 request API (Linux ARM64). It adds a
+  constant to `hwcontext.h`, so the bindings of every platform come from the patched headers.
+- `ffmpeg-tls.patch`: carries the trust options (`tls_verify`, `ca_file`) through HTTP, HLS and DASH, including manifests
+  read from local files. FFmpeg 9.0.3 verifies certificates by default and pins numeric hosts to the IP of the certificate.
+- `ffmpeg-tls-winstore.patch`: loads the Windows ROOT store when no `ca_file` is given. On Linux and macOS its OpenSSL
+  reads the system certificates from `/etc/ssl`.
+- `ffmpeg-headers.patch`: binds sensitive HTTP headers to their original request origin across redirects and nested streams.
+  `Authorization`, `Proxy-Authorization`, `Cookie`, `Cookie2` and `X-WaterMedia-Token` are retained only for that origin.
+  Foreign requests regenerate `Host` and cannot send or collect its cookies; same-origin requests retain the caller's headers.
+- `ffmpeg-http-keepalive.patch` (13 changes of `libavformat/http.c`, `http.h` and `doc/protocols.texi`, listed in its
+  header). FFmpeg 9.0.3 already reuses a connection only for the host it is connected to (e7e9e6399c, the backport of
+  b66d2aca0f), and ends a chunked reply of unknown length cleanly instead of reconnecting (ac1c6e003f, the backport of
+  6865eb18f8), which live HLS segments need. The patch keeps a second connection for the other host of a redirect, so an
+  HLS segment that its CDN redirects every time costs one handshake instead of two, and it resends a request once on a new
+  connection when a kept one dies before any reply. A proxy connection is reused only for the same origin, a new request
+  reuses a context only for the hosts of the previous one, every reply resets its leftover gzip input, ICY interval and
+  Retry-After, and a reply without a status line or with an overflowing chunk size is refused. Kept connections are checked
+  before reuse and closed once requests stop using them.
+- `ffmpeg-mjpeg-hwaccel.patch`: offers the NVDEC and VA-API hwaccels only to sequential JPEG frames: both decode baseline
+  JPEG only, and a progressive frame handed to them failed with no picture.
+- `ffmpeg-macosx.patch`, `lame.patch` and `libvpx-linux-arm.patch`: build fixes.
+
+## Rebuilding
 
 ```powershell
 ./tools/SetupJava.ps1 -Platform windows-x86_64
@@ -62,59 +68,65 @@ same-origin requests retain the caller's headers.
 ./tools/RebuildFFmpeg.ps1 -Platform windows-x86_64
 ```
 
-The other platforms are `linux-x86_64`, `linux-arm64`, `macosx-x86_64` and `macosx-arm64`.
-Use each platform's own OS and CPU. Windows requires an initialized MSYS2 MINGW64 environment with
-its `mingw64/bin` and `usr/bin` directories on PATH, plus `MSYSTEM=MINGW64` and
-`MSYS2_PATH_TYPE=inherit`. Linux and macOS prerequisites are listed in the `FFmpeg Rebuild` workflow.
-MinGW's `ar` reads shaderc objects 206 characters below the source directory, so on Windows the script refuses a
-`build/nr/<commit>` prefix longer than 53 characters before compiling, and the workflow builds from a copy of the
-checkout in `D:\w`. A `subst` drive or a junction does not work: Python resolves it back to the workspace, so Meson
-mixes both roots (harfbuzz fails with "path is on mount 'W:', start on mount 'D:'").
+The other platforms are `linux-x86_64`, `linux-arm64`, `macosx-x86_64` and `macosx-arm64`. This folder
+has to sit inside the core, as its submodule does, because the glue is generated from the bindings of the folder above.
+Use each platform's own OS and CPU. Windows requires MSYS2 with its `usr/bin` and toolchain directories on PATH: MINGW64
+(`mingw64/bin`). The packages of every system are listed in the
+`FFmpeg Rebuild` workflow, which compiles the five at once.
 The exact Microsoft JDK is downloaded using a pinned SHA-256 and its installed version is checked.
-Maven and CMake are downloaded as verified archives into this project's `build/native-tools`; Linux also gets the
-pinned Meson there, because libplacebo needs Meson 1.3 or newer and Ubuntu 22.04 ships 0.61.
-The build uses Meson and its runtime as upstream build dependencies; no system-wide tool installation
-is performed by these scripts.
+CMake is downloaded as a verified archive into this project's `build/native-tools`; Linux also gets the pinned Meson
+there, because libplacebo needs Meson 1.3 or newer and Ubuntu 22.04 ships 0.61. These scripts install nothing system-wide.
 Operating-system compilers and some support libraries still come from the runner's package manager.
 Candidate builds on different machines can therefore have different native bytes even with the same
 source and recipe hashes. Compare their dependency inventories and run the native probes; do not treat
 matching recipe hashes as proof of byte-for-byte reproducibility.
 
-`-PrepareOnly` downloads and verifies source archives and patches the pristine recipe without
-running a native compiler. Every download is retried a few times, and the FFmpeg release tarball, pinned by
-`ffmpeg_sha256`, is placed in the recipe's download cache, so the recipe's own single `curl` to ffmpeg.org never runs. `-VerifyOnly` validates an already built classifier without recompiling.
-The build preserves the upstream codec and hardware configuration, and adds no DASH format restriction.
-VDPAU remains disabled as in the original Linux classifiers, keeping their existing system-library contract.
+`RebuildFFmpeg.ps1` goes through these steps. The first three take minutes, the compilation from fifteen minutes to two hours:
 
-Maven runs the complete JavaCPP preset in three phases: compile and install the selected FFmpeg profile
-with its static codec dependencies, parse its headers, then compile all seven JNI libraries with `copyLibs` and
-`copyResources`. A standalone FFmpeg CLI build cannot replace these classifier JARs. The script downloads the
-pinned Vulkan-Headers release (`vulkan_headers_version`, the Vulkan SDK release of the upstream preset builds) and puts
-its `include` directory first on `CPATH`, so FFmpeg's configure and the JNI build of `jniavutil`
-(`hwcontext_vulkan.h`) use the same headers on every host without Vulkan packages; FFmpeg loads the Vulkan
-loader at runtime, so nothing links against it. The candidate then loses libavdevice, its JNI bridge and ALSA,
-which only libavdevice imports: WaterMedia never loads them.
-On macOS, the GCC library directory is passed directly to Maven so JavaCPP packages `libatomic`.
-The macOS Maven profile reserves Mach-O header space with `-headerpad_max_install_names` before
-portable install names and signatures are written. Linux x64 passes the verified compiler multiarch
-library directories to JavaCPP so VA, VA-DRM and DRM are included in the archive.
+1. It downloads the archives pinned in `gradle.properties` into `build/nr`, with a few spaced retries, and checks that the
+   recipe names the same versions.
+2. `cppbuild.sh <platform> prepare` downloads the other sources, unpacks them into `build/nr/<platform>` and patches them.
+3. The JavaCPP parser reads the patched headers and writes the bindings again into `build/nr/glue-<platform>/parsed`. They
+   must match the ones of the core, or the script stops there. `-PrepareOnly` ends here and needs no compiler.
+4. `cppbuild.sh <platform> build` compiles everything into `build/nr/<platform>`.
+5. JavaCPP compiles the six JNI libraries and copies next to them the libraries they load. libavdevice has no bindings, so
+   neither it nor ALSA, which only it imports, is there. Linux x64 also gets the VA, VA-DRM and DRM of the host, macOS the
+   `libatomic` of GCC.
+6. It verifies the result, which `-VerifyOnly` does again without recompiling, and leaves the candidate in
+   `build/rebuilt/<platform>`: the natives, `build.properties` with their sources, checks and SHA-256, and `dependencies.txt`.
+
+MinGW's `ar` cannot open a file past MAX_PATH, and the deepest object of shaderc sits 175 characters below
+`build/nr/<platform>`, so on Windows the script refuses a path that does not leave them, and the workflow builds from a copy
+of the checkout in `D:\w`. A `subst` drive or a junction does not work: Python resolves it back to the workspace, so Meson
+mixes both roots (harfbuzz failed with "path is on mount 'W:', start on mount 'D:'").
+
+### To move to another FFmpeg
+
+1. Change `ffmpeg_version` and `ffmpeg_sha256` in `gradle.properties` and `FFMPEG_VERSION` in the recipe, and rebase the patches
+   that no longer apply.
+2. In the core, change the library versions of `natives/ffmpeg/presets` when their major moved (`avutil@.61` and `avutil-61`).
+3. Run `RebuildFFmpeg.ps1 -PrepareOnly` and copy `build/nr/glue-<platform>/parsed/org/watermedia/natives/ffmpeg` over the
+   bindings of the core. Git Bash on PATH is enough for this step on Windows.
+4. Push the core, run the `FFmpeg Rebuild` workflow and install its `ffmpeg-native` artifact.
+
+### What a candidate proves
 
 Before a candidate is exported, the script generates a local H.264 DASH fixture and launches a fresh
-Java process using the Java wrappers of the same Maven build. It must load all six JNI
+Java process using the bindings of the core. It must load all six JNI
 components, link the Vulkan bindings of libavutil, find the `scale_vulkan` and `libplacebo` filters (plus `scale_d3d12`
-and `vpp_amf` on Windows and `vpp_amf` on Linux x64, which configure drops silently when their tools or headers are
+on Windows and `vpp_amf` on Windows and Linux x64, which configure drops silently when their tools or headers are
 missing), the `libkvazaar` encoder, the `libdav1d`, `png` and `mjpeg` decoders and the encoders WaterMedia picks by name,
-find none of the dropped codecs, filters and formats, find no OpenSSL inside libavutil, confirm the selected recipe's actual licenses, flags and encoders, identify
-the expected embedded libxml2 and OpenSSL versions, encode the fixture with OpenH264 for LGPL or x264 for GPL, parse the DASH
-fixture and reject a recursive-entity manifest. This process receives only the packaged native
+find none of the dropped codecs, filters and formats, find no OpenSSL inside libavutil, confirm the license, flags and
+encoders of an LGPL build, identify the expected embedded libxml2 and OpenSSL versions, encode the fixture with OpenH264,
+parse the DASH fixture and reject a recursive-entity manifest. This process receives only the packaged native
 directory, JDK and operating-system paths; compiler directories and inherited Java options are removed.
 PE, ELF or Mach-O imports must resolve to packaged libraries or the explicit operating-system allowlist.
-macOS library references are rewritten to `@loader_path`, signed again and saved into the candidate JAR.
+macOS library references are rewritten to `@loader_path` and signed again; the glue reserves the Mach-O header space for
+them with `-headerpad_max_install_names`.
 These checks are regression probes, not proof of exhaustive vulnerability coverage.
 A second fresh Java process runs `VerifyTLS.java` against local HTTPS fixtures. Trusted DNS/IP peers
 and nested HLS/DASH reads must work; untrusted certificates and incorrect endpoint identities must
-be rejected before any HTTP request reaches the rejected peer. Candidates are exported only after
-both probes pass, and their records include the source archive, HTTP headers and HTTP keep-alive patch hashes.
+be rejected before any HTTP request reaches the rejected peer. Candidates are exported only after both probes pass.
 The same suite verifies header and cookie isolation across redirects, ports and nested HLS/DASH reads,
 including same-origin positive cases and a return to the original origin after a foreign request.
 The build verifies the round-trip patch set in an isolated copy of only the touched source files.
@@ -125,22 +137,22 @@ has a dedicated exploit regression test.
 Local manifest fixtures explicitly allow network protocols for these checks; production protocol
 restrictions remain unchanged. Proxy settings are removed from the loopback verification processes.
 
-The Linux runtime contract matches the original classifiers: glibc and C/C++ runtimes, udev,
-VA-API and DRM may come from the operating system. Some are already packaged by
-the preset, depending on architecture. These device and display libraries are distinct from the
+The Linux runtime contract: glibc and C/C++ runtimes, udev, VA-API and DRM may come from the operating system. Some are
+already packaged, depending on the architecture. These device and display libraries are distinct from the
 statically linked codec, XML and TLS libraries. A minimal Linux container still needs those system
 packages; dependencies outside the declared set are rejected.
 WaterMedia loads the VA, VA-DRM and DRM of the system first, because its GPU drivers only load in its own libva. The
 three copies of the Linux x64 archive only serve a system that lacks any of them, and they go together: libavutil
 links the three, so FFmpeg does not load there if one is missing.
 
-Each classifier must also preserve the packaged inventory: six FFmpeg libraries and six JNI bridges
-(libavdevice never ships), plus VA/VA-DRM/DRM on Linux x64, `libatomic` on macOS or `libwinpthread` on Windows. A system installation cannot hide a missing packaged dependency.
+Each candidate holds six FFmpeg libraries and six JNI bridges, plus VA/VA-DRM/DRM on Linux x64 or `libatomic` on macOS.
+A system installation cannot hide a missing packaged dependency.
 
-Candidate JARs and their provenance are placed under `build/rebuilt/<platform>`. The workflow uploads
-only successfully verified candidates and never creates branches, commits, releases or publications.
+### Packing the five platforms
+
+The workflow uploads only successfully verified candidates and never creates branches, commits, releases or publications.
 Its platform selector can retry one failed target while the other builds continue. Failed jobs may
-upload separate `unverified-ffmpeg-*` diagnostics containing intermediate JARs, the CLI and build logs.
+upload separate `unverified-ffmpeg-*` diagnostics with the natives, the CLI and the build logs.
 These lack the successful verification record and must never replace the distributed libraries.
 An `all` run repacks only after every matrix target succeeds. It downloads each verified artifact into
 its own platform directory, validates the five records as one set and uploads the completed `ffmpeg-native`
@@ -155,16 +167,13 @@ Collect all five artifact directories under `build/rebuilt/<platform>` and run i
 java -cp <xz-1.12.jar> tools/RepackFFmpeg.java . build/rebuilt
 ```
 
-The repacker requires matching source/version/verification records and candidate SHA-256 hashes, then writes
-`ffmpeg-<platform>.zip.xz`: a ZIP of stored natives in one XZ stream, through the BCJ filter of the platform's CPU and
-LZMA2 at preset 9 with a 32 MiB dictionary, about a third smaller than the former DEFLATE ZIPs. It reads every native
-back as the installer does, removes the former `ffmpeg-<platform>.zip` files and verifies every native file. It records rebuilt provenance in
-the shared runtime manifest, with the SHA-256 of each platform's Java wrappers, and installs the first
-platform's wrappers as `libs/ffmpeg-<version>.jar`. Once rebuilt natives are installed, running the
-repacker without a candidate directory fails instead of silently replacing them with the original Maven binaries.
+The repacker requires matching source, version and verification records, the same Java bindings on every platform and the
+SHA-256 of every native, then writes `ffmpeg-<platform>.zip.xz`: a ZIP of stored natives in one XZ stream, through the BCJ
+filter of the platform's CPU and LZMA2 at preset 9 with a 32 MiB dictionary. It reads every native
+back as the installer does and records their sources and SHA-256 in `tools/ffmpeg-manifest.properties`, the manifest the
+installer trusts. A client on a platform without an archive there gets an error that names it.
 
-Sources: [JavaCPP Presets fork with the Vulkan bindings](https://github.com/SrRapero720/javacpp-presets/tree/ffmpeg-watermedia-custom)
-on [JavaCPP Presets master](https://github.com/bytedeco/javacpp-presets) and [JavaCPP 1.5.14](https://github.com/bytedeco/javacpp/tree/1.5.14),
+Sources: [JavaCPP Presets](https://github.com/bytedeco/javacpp-presets) and [JavaCPP 1.5.14](https://github.com/bytedeco/javacpp/tree/1.5.14),
 [libxml2 2.15.4 release notes](https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.news),
 [OpenSSL August 2026 advisory](https://mirror.openssl-library.org/news/secadv/20260825.txt).
 

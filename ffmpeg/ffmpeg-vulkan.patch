@@ -1,0 +1,23 @@
+--- ffmpeg-9.0/libavutil/vulkan.c	2026-10-24 16:56:25.192600500 -0600
++++ ffmpeg-9.0-patch/libavutil/vulkan.c	2026-10-24 16:56:25.458921300 -0600
+@@ -809,6 +809,9 @@
+     uint32_t *queue_family_dst;
+     VkAccessFlagBits *access_dst;
+ 
++    if (!f || !f->hw_frames_ctx)
++        return 1;
++
+     AVHWFramesContext *hwfc = (AVHWFramesContext *)f->hw_frames_ctx->data;
+     AVVulkanFramesContext *vkfc = hwfc->hwctx;
+     AVVkFrame *vkf = (AVVkFrame *)f->data[0];
+--- ffmpeg-9.0/libavutil/hwcontext_vulkan.c	2026-10-25 09:05:32.938342900 -0600
++++ ffmpeg-9.0-patch/libavutil/hwcontext_vulkan.c	2026-10-25 09:05:33.091669300 -0600
+@@ -2808,7 +2808,7 @@
+         .tiling = hwctx->tiling,
+         .usage  = hwctx->usage,
+         .flags  = (hwctx->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT && has_mods) ?
+-                  (hwctx->img_flags) : (VkImageCreateFlags)(VK_IMAGE_CREATE_ALIAS_BIT),
++                  (hwctx->img_flags) : hwctx->img_flags ? hwctx->img_flags : (VkImageCreateFlags)(VK_IMAGE_CREATE_ALIAS_BIT),
+     };
+ 
+     nb_mods = has_mods ? drm_mod_info->drmFormatModifierCount : 1;

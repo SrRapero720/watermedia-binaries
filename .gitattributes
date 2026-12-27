@@ -1,3 +1,4 @@
-# KEEP CHECKSUM-PINNED SOURCE PATCHES IDENTICAL ON WINDOWS, LINUX AND MACOS.
+# THE RECIPE RUNS IN BASH AND ITS PATCHES APPLY TO LF SOURCES, SO BOTH KEEP LF IN EVERY CHECKOUT.
 # UNIFIED DIFFS USE A SINGLE SPACE FOR EMPTY CONTEXT LINES.
-tools/*.patch text eol=lf whitespace=-blank-at-eol
+ffmpeg/*.sh text eol=lf
+ffmpeg/*.patch text eol=lf whitespace=-blank-at-eol
